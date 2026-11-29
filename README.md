@@ -46,6 +46,13 @@ library, read straight from this server by your browser.
   the same footage what yours is filled in with — each fact as a suggestion they can take or leave.
   Never sent: pictures, file names or paths, your ratings, what you watched or when. With it off
   nothing is hashed or sent, and switching it off deletes what was sent.
+- **Install from a terminal:** the packages are not signed with an Apple or Microsoft certificate,
+  so a browser download is met with a warning. A download from the terminal is not:
+  macOS `curl -fsSL https://goonsesh.com/server/install.sh | bash`, Windows (PowerShell)
+  `irm https://goonsesh.com/server/install.ps1 | iex`. Both read the current version and its
+  checksum from `https://goonsesh.com/goonsesh-server.json`, check the download and install it for
+  the user; they are `scripts/goonsesh/install/` here. The app updates itself from the same file.
+  The bundled ffmpeg and ffprobe are GPL builds; their sources are at ffmpeg.org.
 - **Build:** Go 1.26 (`GOTOOLCHAIN=go1.26.9`), `make pre-ui ui`, `scripts/goonsesh/fetch-ffmpeg.sh
   windows|linux`, then `scripts/goonsesh/package-{macos,windows,linux}.sh` → `dist/<os>/`. Windows
   cross-compiles (`brew install mingw-w64`); Linux builds in an Ubuntu 22.04 container
