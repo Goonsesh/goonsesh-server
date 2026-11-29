@@ -196,3 +196,11 @@ h1 {
 .option { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 0; cursor: pointer; }
 .option input { margin: 3px 0 0; accent-color: var(--accent, currentColor); }
 .option small { display: block; color: var(--dim); font-size: 0.8rem; }
+
+/* Short facts under a statement (setup: what comes along from Stash, where Stash keeps its config). */
+.facts { list-style: none; margin: 0 0 16px; padding: 0; color: var(--dim); font-size: 0.88rem; }
+.facts li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.facts li:first-child { border-top: 1px solid var(--line); }
+.facts strong { color: var(--text); font-weight: 600; }
+.facts--tight { margin-bottom: 10px; font-size: 0.82rem; }
+.facts--tight li { padding: 5px 0; }

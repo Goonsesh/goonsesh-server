@@ -40,9 +40,19 @@
         <h1>Your library</h1>
         <p class="signed-in" id="signed-in"></p>
 
+        <div id="library-choice" hidden>
+          <p class="text"><strong>Do you already use Stash?</strong></p>
+          <p class="text dim">Goonsesh Server is built on Stash. If you have a Stash library, it can take that library over as it is, so nothing has to be scanned or tagged again.</p>
+          <p class="text dim">Is your Stash on another computer? Then install Goonsesh Server on that computer.</p>
+        </div>
+
         <div id="stash-offer" hidden>
           <p class="text"><strong>We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
-          <p class="text dim">Folders, scenes, tags, covers and your metadata sources come along. Stash itself stays as it is.</p>
+          <ul class="facts">
+            <li><strong>Comes along:</strong> your folders, scenes, performers, studios, tags, covers, previews and metadata sources.</li>
+            <li><strong>Stays as it is:</strong> Stash. Its library is copied, never changed, and you can keep using Stash.</li>
+            <li><strong>Your videos:</strong> stay where they are. No file is moved or copied.</li>
+          </ul>
           <div id="stash-moved" hidden>
             <p class="text">Where are these folders on this computer?</p>
             <ul class="rows" id="stash-missing"></ul>
@@ -58,6 +68,11 @@
 
         <div class="picker" id="browser" hidden>
           <p class="text dim" id="browser-purpose" hidden></p>
+          <ul class="facts facts--tight" id="stash-places" hidden>
+            <li><strong>Mac and Linux:</strong> your home folder. Stash keeps it there in the hidden folder .stash.</li>
+            <li><strong>Windows:</strong> your user folder, or the folder that holds stash-win.exe.</li>
+            <li><strong>Docker:</strong> the folder you gave the container for its config.</li>
+          </ul>
           <div class="picker__path">
             <button type="button" class="link" id="browser-up">↑ Up</button>
             <span id="browser-path"></span>
@@ -74,9 +89,13 @@
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
         <p class="error" id="library-error" hidden></p>
       </div>
+      <div class="actions" id="choice-actions" hidden>
+        <button type="button" class="btn btn--primary" id="choose-stash">Yes, bring my Stash library over</button>
+        <button type="button" class="btn btn--secondary" id="choose-fresh">No, choose my folders</button>
+      </div>
       <div class="actions" id="stash-actions" hidden>
         <button type="button" class="btn btn--primary" id="use-stash">Use my Stash library</button>
-        <button type="button" class="btn btn--secondary" id="start-fresh">Start fresh</button>
+        <button type="button" class="btn btn--secondary" id="start-fresh">Start without it</button>
       </div>
       <div class="actions" id="folder-actions" hidden>
         <button type="button" class="btn btn--primary" id="continue" disabled>Continue</button>

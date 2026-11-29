@@ -59,7 +59,7 @@
   // "offline": no connection at all. "unavailable": goonsesh answered, but could not open a sign-in
   // (for instance before the feature is live) — that is not the member's internet.
   const AGENT_ERRORS = {
-    offline: "Can't reach goonsesh — check your internet connection. Trying again…",
+    offline: "Can't reach goonsesh. Check your internet connection. Trying again…",
     unavailable: "goonsesh can't connect servers right now. Trying again in a moment…",
   };
 
@@ -104,15 +104,20 @@
   function renderLibrary() {
     text("signed-in", state.ownerName ? `✓ Signed in as @${state.ownerName}` : "✓ Signed in");
     const stash = state.stash;
-    if (!mode) mode = stash ? "stash" : "fresh";
+    // A Stash that was found is offered at once. Without one the member is asked first: the way to
+    // bring a library over was a small link under the folder list, and nobody saw it.
+    if (!mode && stash) mode = "stash";
+    const locating = !$("browser").hidden;
 
+    $("library-choice").hidden = mode !== "" || locating;
+    $("choice-actions").hidden = mode !== "" || locating;
     $("stash-offer").hidden = mode !== "stash";
     $("stash-actions").hidden = mode !== "stash";
     $("folders-step").hidden = mode !== "fresh";
     $("folder-actions").hidden = mode !== "fresh";
     $("back-to-stash").hidden = !stash;
-    $("locate-stash").hidden = !$("browser").hidden;
-    $("locate-stash").textContent = stash ? "My Stash library is somewhere else" : "Bring a Stash library over instead";
+    $("locate-stash").hidden = locating || mode === "";
+    $("locate-stash").textContent = stash ? "My Stash library is somewhere else" : "I use Stash: bring that library over instead";
 
     if (stash) {
       const parts = [stash.location];
@@ -197,7 +202,7 @@
 
   const PICKER_PURPOSE = {
     folder: "",
-    stash: "Choose the folder that holds Stash's config.yml — your home folder if Stash keeps it there, the folder of the Stash program on Windows, or the config folder you gave its container.",
+    stash: "Choose the folder that holds Stash's config.yml. Where that is:",
     moved: "",
   };
 
@@ -207,9 +212,10 @@
     const hint = purpose === "moved" ? `Where is ${pickingFor} on this computer?` : PICKER_PURPOSE[purpose];
     text("browser-purpose", hint);
     $("browser-purpose").hidden = !hint;
+    $("stash-places").hidden = purpose !== "stash";
     $("browser").hidden = false;
-    $("locate-stash").hidden = true;
     $("library-error").hidden = true;
+    render();
     browse(browsing);
   }
 
@@ -298,6 +304,8 @@
   }
 
   $("signin-form").addEventListener("submit", signIn);
+  $("choose-stash").addEventListener("click", () => openPicker("stash"));
+  $("choose-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("start-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("back-to-stash").addEventListener("click", () => { mode = "stash"; render(); });
   $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved }));
