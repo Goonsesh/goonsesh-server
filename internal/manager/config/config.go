@@ -143,7 +143,7 @@ const (
 	hostDefault = "0.0.0.0"
 
 	Port        = "port"
-	portDefault = 9999
+	portDefault = goonseshPortDefault
 
 	ExternalHost = "external_host"
 

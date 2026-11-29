@@ -362,6 +362,27 @@ func (h *ScanHandler) associateScene(ctx context.Context, existing *models.Galle
 	return nil
 }
 
+// PhotoSet, when set, says whether a path is (or lies in) a photo set someone asked for — a
+// metadata file next to a video names its photo folder or zip. Its images are scanned even where the
+// library folder leaves images out, and a folder of them becomes a gallery as with .forcegallery,
+// without writing that file into the member's folder. Goonsesh fork (internal/api/goonsesh_sidecar.go).
+var PhotoSet func(path string) bool
+
+// IsPhotoSet answers PhotoSet, false while it is unset.
+func IsPhotoSet(path string) bool {
+	return PhotoSet != nil && PhotoSet(path)
+}
+
+// Unpacked, when set, says whether a zip of photos lies beside its own unpacked folder. Such a zip
+// is the same photo set twice: the scan leaves it out and a clean-up forgets it (the file stays on
+// the disk). Goonsesh fork (internal/goonsesh/photosets.go).
+var Unpacked func(zipPath string) bool
+
+// IsUnpackedZip answers Unpacked, false while it is unset.
+func IsUnpackedZip(path string) bool {
+	return Unpacked != nil && Unpacked(path)
+}
+
 func (h *ScanHandler) getOrCreateGallery(ctx context.Context, f models.File) (*models.Gallery, error) {
 	// don't create folder-based galleries for files in zip file
 	if f.Base().ZipFile != nil {
@@ -371,7 +392,7 @@ func (h *ScanHandler) getOrCreateGallery(ctx context.Context, f models.File) (*m
 	// Look for specific filename in Folder to find out if the Folder is marked to be handled differently as the setting
 	folderPath := filepath.Dir(f.Base().Path)
 
-	forceGallery := false
+	forceGallery := IsPhotoSet(folderPath)
 	if _, err := os.Stat(filepath.Join(folderPath, ".forcegallery")); err == nil {
 		forceGallery = true
 	} else if !errors.Is(err, os.ErrNotExist) {

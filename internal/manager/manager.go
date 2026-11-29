@@ -188,7 +188,7 @@ func (s *Manager) RefreshPluginSourceManager() {
 
 func setSetupDefaults(input *SetupInput) {
 	if input.ConfigLocation == "" {
-		input.ConfigLocation = filepath.Join(fsutil.GetHomeDirectory(), ".stash", "config.yml")
+		input.ConfigLocation = config.GoonseshDefaultConfigFile()
 	}
 
 	configDir := filepath.Dir(input.ConfigLocation)

@@ -295,7 +295,10 @@ func Initialize() (*Server, error) {
 	})
 
 	logger.Infof("stash version: %s", build.VersionString())
-	go printLatestVersion(context.TODO())
+	// goonsesh: no look at Stash's releases — they are not this program (internal/goonsesh/update.go).
+
+	// goonsesh: pair with the owner's account and answer goonsesh.com (internal/api/goonsesh.go).
+	server.Handler = server.startGoonsesh(r, cfg)
 
 	return server, nil
 }

@@ -1,0 +1,92 @@
+package goonsesh
+
+import "sync"
+
+// The desktop app (cmd/goonsesh) shows the setup screen in a window of its own and lives in the
+// menu bar / tray afterwards. The server half reaches that window through these few hooks — the
+// server never imports the GUI toolkit, so the headless build (NAS, Docker) is the same code.
+
+var (
+	currentMu sync.RWMutex
+	current   *Agent
+
+	windowMu   sync.RWMutex
+	hideWindow func()
+	showWindow func()
+	appMode    bool
+)
+
+// SetAppMode is called by the desktop app before the server starts: this process has a window on
+// its own computer, so its setup screen is not handed to other devices.
+func SetAppMode(on bool) {
+	windowMu.Lock()
+	appMode = on
+	windowMu.Unlock()
+}
+
+// SetupOnThisComputerOnly says whether the setup screen answers this computer alone (the app), or
+// the local network as well (a server without a window).
+func SetupOnThisComputerOnly() bool {
+	windowMu.RLock()
+	defer windowMu.RUnlock()
+	return appMode
+}
+
+// Current is the agent this process runs (set by New), for the desktop app's menu.
+func Current() *Agent {
+	currentMu.RLock()
+	defer currentMu.RUnlock()
+	return current
+}
+
+func setCurrent(a *Agent) {
+	currentMu.Lock()
+	current = a
+	currentMu.Unlock()
+}
+
+// AttachWindow is called by the desktop app with what "close the setup window" means.
+func AttachWindow(hide func()) {
+	windowMu.Lock()
+	hideWindow = hide
+	windowMu.Unlock()
+}
+
+// AttachShowWindow is called by the desktop app with what "bring the window up" means.
+func AttachShowWindow(show func()) {
+	windowMu.Lock()
+	showWindow = show
+	windowMu.Unlock()
+}
+
+// ShowWindow brings the app's window up (a second start asked for it). False when there is none.
+func ShowWindow() bool {
+	windowMu.RLock()
+	show := showWindow
+	windowMu.RUnlock()
+	if show == nil {
+		return false
+	}
+	show()
+	return true
+}
+
+// InApp says whether the setup screen is shown in the desktop app's own window.
+func InApp() bool {
+	windowMu.RLock()
+	defer windowMu.RUnlock()
+	return hideWindow != nil
+}
+
+// HideWindow closes the setup window (the app keeps running in the menu bar). False when there is
+// no app window — a browser tab closes itself.
+func HideWindow() bool {
+	windowMu.RLock()
+	hide := hideWindow
+	windowMu.RUnlock()
+	if hide == nil {
+		return false
+	}
+	hide()
+	return true
+}

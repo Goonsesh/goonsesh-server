@@ -1,0 +1,344 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/txn"
+)
+
+// A scene's photo galleries (Stash links scenes and galleries): named on the scene, previewed under
+// it, and opened as a page of their own on goonsesh.com. The pictures themselves go through Stash's
+// image routes — the thumbnail it keeps, or the file.
+
+type goonseshGalleryImage struct {
+	ID     int    `json:"id"`
+	Title  string `json:"title,omitempty"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type goonseshGallery struct {
+	ID         int                    `json:"id"`
+	Title      string                 `json:"title"`
+	Details    string                 `json:"details,omitempty"`
+	Date       string                 `json:"date,omitempty"`
+	Studio     *goonseshRef           `json:"studio,omitempty"`
+	Cast       []goonseshRef          `json:"cast"`
+	ImageCount int                    `json:"imageCount"`
+	Images     []goonseshGalleryImage `json:"images"`
+	Page       int                    `json:"page,omitempty"`
+	PerPage    int                    `json:"perPage,omitempty"`
+	// The album's own page and its tag panel (goonseshGalleryMetaFor); a preview under a scene
+	// leaves them out.
+	OwnTitle     string             `json:"ownTitle,omitempty"` // its own title; Title may be its video's
+	StudioRef    *goonseshRef       `json:"studioRef,omitempty"`
+	Tags         []goonseshRef      `json:"tags,omitempty"`
+	URLs         []string           `json:"urls,omitempty"`
+	Videos       []goonseshAlbumVid `json:"videos,omitempty"` // the scenes it belongs to
+	Code         string             `json:"code,omitempty"`
+	Photographer string             `json:"photographer,omitempty"`
+	Rating       int                `json:"rating,omitempty"`
+	Organized    bool               `json:"organized,omitempty"`
+}
+
+// goonseshAlbumVid is a scene an album belongs to, as its panel names it.
+type goonseshAlbumVid struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+// goonseshGalleryImages is one page of a gallery's pictures, in their order, and how many it holds.
+func goonseshGalleryImages(ctx context.Context, repo models.Repository, galleryID, page, perPage int) ([]goonseshGalleryImage, int, error) {
+	sort, direction := "path", models.SortDirectionEnumAsc
+	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
+		QueryOptions: models.QueryOptions{
+			FindFilter: &models.FindFilterType{Page: &page, PerPage: &perPage, Sort: &sort, Direction: &direction},
+			Count:      true,
+		},
+		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
+			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
+		}},
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	images, err := result.Resolve(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := []goonseshGalleryImage{}
+	for _, img := range images {
+		item := goonseshGalleryImage{ID: img.ID, Title: img.Title}
+		if err := img.LoadPrimaryFile(ctx, repo.File); err == nil {
+			if f, ok := img.Files.Primary().(*models.ImageFile); ok && f != nil {
+				item.Width, item.Height = f.Width, f.Height
+			}
+		}
+		out = append(out, item)
+	}
+	return out, result.Count, nil
+}
+
+// goonseshGalleryTitle is what an album is called: its own title when it has one, otherwise the
+// name of a scene it belongs to, as the scene is shown (its title, or its file's name) — a folder
+// of pictures saved with a scene is often named by the site it came from, "Z2r4Jh7aml52AmTq" — and
+// only then the folder or zip name. `scene` is the scene it is shown under, when there is one.
+func goonseshGalleryTitle(ctx context.Context, repo models.Repository, g *models.Gallery, scene *models.Scene) string {
+	if g.Title != "" {
+		return g.Title
+	}
+	if scene == nil {
+		if scenes, err := repo.Scene.FindByGalleryID(ctx, g.ID); err == nil && len(scenes) > 0 {
+			scene = scenes[0]
+		}
+	}
+	if scene != nil {
+		if name := goonseshSceneName(ctx, repo, scene); name != "" {
+			return name
+		}
+	}
+	return g.GetTitle()
+}
+
+// goonseshSceneGalleries names a scene's galleries with a few pictures each, for the post detail.
+func goonseshSceneGalleries(ctx context.Context, repo models.Repository, scene *models.Scene) []goonseshGallery {
+	out := []goonseshGallery{}
+	galleries, err := repo.Gallery.FindBySceneID(ctx, scene.ID)
+	if err != nil {
+		return out
+	}
+	for _, g := range galleries {
+		if g == nil {
+			continue
+		}
+		images, count, err := goonseshGalleryImages(ctx, repo, g.ID, 1, 6)
+		if err != nil {
+			continue
+		}
+		out = append(out, goonseshGallery{ID: g.ID, Title: goonseshGalleryTitle(ctx, repo, g, scene), ImageCount: count, Images: images, Cast: []goonseshRef{}})
+	}
+	return out
+}
+
+// goonseshAlbum is one photo album in the overview: what its card shows.
+type goonseshAlbum struct {
+	ID         int          `json:"id"`
+	Title      string       `json:"title"`
+	Date       string       `json:"date,omitempty"`
+	Studio     *goonseshRef `json:"studio,omitempty"`
+	ImageCount int          `json:"imageCount"`
+	CoverImage int          `json:"coverImage,omitempty"` // the first picture, for the card
+	// Up to goonseshAlbumPreviewSize pictures from across the album, the cover first: the card's
+	// slideshow.
+	PreviewImages []int `json:"previewImages,omitempty"`
+}
+
+const goonseshAlbumPreviewSize = 5
+
+// goonseshAlbumPreview is an album's card slideshow: its pictures in order, as ids only, and of
+// them the first and others evenly spread to the end — the whole album, not its first page.
+func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID int) ([]int, int) {
+	sort, direction := "path", models.SortDirectionEnumAsc
+	all := -1
+	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
+		QueryOptions: models.QueryOptions{
+			FindFilter: &models.FindFilterType{PerPage: &all, Sort: &sort, Direction: &direction},
+			Count:      true,
+		},
+		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
+			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
+		}},
+	})
+	if err != nil || len(result.IDs) == 0 {
+		return nil, 0
+	}
+	n := len(result.IDs)
+	out := []int{}
+	last := -1
+	for i := 0; i < goonseshAlbumPreviewSize && i < n; i++ {
+		at := i * n / goonseshAlbumPreviewSize
+		if at != last {
+			out = append(out, result.IDs[at])
+			last = at
+		}
+	}
+	return out, result.Count
+}
+
+// The orders the album overview offers, by the names the page uses.
+var goonseshAlbumSorts = map[string]struct {
+	column    string
+	direction models.SortDirectionEnum
+}{
+	"added":    {"created_at", models.SortDirectionEnumDesc},
+	"released": {"date", models.SortDirectionEnumDesc},
+	"title":    {"title", models.SortDirectionEnumAsc},
+	"biggest":  {"images_count", models.SortDirectionEnumDesc},
+	"random":   {"random", models.SortDirectionEnumAsc},
+}
+
+// goonseshAlbums is the overview of the member's photo albums (Stash's galleries with at least one
+// picture), a page at a time: /goonsesh/api/galleries?page=1&per_page=24&sort=added&q=beach — with
+// the scenes' filter (performer, studio and tag: any of a kind, all kinds together; a minimum
+// rating and quality), and ?match= for a picker's free text (goonsesh_match.go).
+func goonseshAlbums(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		perPage, _ := strconv.Atoi(query.Get("per_page"))
+		if perPage < 1 || perPage > 100 {
+			perPage = 24
+		}
+		order, ok := goonseshAlbumSorts[query.Get("sort")]
+		if !ok {
+			order = goonseshAlbumSorts["added"]
+		}
+		column, direction := order.column, order.direction
+		if query.Get("sort") == "random" {
+			// The same seed on every page, so paging through a shuffle shows each album once.
+			seed, err := strconv.ParseUint(query.Get("seed"), 10, 32)
+			if err != nil {
+				seed = 1
+			}
+			column = "random_" + strconv.FormatUint(seed, 10)
+		}
+		find := &models.FindFilterType{Page: &page, PerPage: &perPage, Sort: &column, Direction: &direction}
+		if q := strings.TrimSpace(query.Get("q")); q != "" {
+			find.Q = &q
+		}
+		filter := goonseshAlbumFilter(query)
+		out := []goonseshAlbum{}
+		total := 0
+		err := txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			if text := strings.TrimSpace(query.Get("match")); text != "" {
+				find.Q = &text
+				if m := goonseshMatchText(ctx, repo, text); m.named() {
+					named := goonseshAlbumFilter(query)
+					m.addToAlbums(named)
+					zero := 0
+					if _, n, err := repo.Gallery.Query(ctx, named, &models.FindFilterType{PerPage: &zero, Q: m.restQ()}); err == nil && n > 0 {
+						filter, find.Q = named, m.restQ()
+					}
+				}
+			}
+			galleries, count, err := repo.Gallery.Query(ctx, filter, find)
+			if err != nil {
+				return err
+			}
+			total = count
+			for _, g := range galleries {
+				if g == nil {
+					continue
+				}
+				album := goonseshAlbum{ID: g.ID, Title: goonseshGalleryTitle(ctx, repo, g, nil)}
+				if g.Date != nil {
+					album.Date = g.Date.String()
+				}
+				if g.StudioID != nil {
+					if st, err := repo.Studio.Find(ctx, *g.StudioID); err == nil && st != nil {
+						album.Studio = &goonseshRef{ID: st.ID, Name: st.Name}
+					}
+				}
+				if preview, n := goonseshAlbumPreview(ctx, repo, g.ID); len(preview) > 0 {
+					album.ImageCount, album.CoverImage, album.PreviewImages = n, preview[0], preview
+				}
+				out = append(out, album)
+			}
+			return nil
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]any{"galleries": out, "total": total, "page": page, "perPage": perPage})
+	}
+}
+
+func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(chi.URLParam(r, "galleryId"))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if perPage < 1 || perPage > 120 {
+			perPage = 60
+		}
+		if err != nil || id <= 0 {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad id"})
+			return
+		}
+		var out goonseshGallery
+		err = txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			g, err := repo.Gallery.Find(ctx, id)
+			if err != nil || g == nil {
+				return errors.New("not found")
+			}
+			out = goonseshGalleryMetaFor(ctx, repo, g)
+			out.Page, out.PerPage = page, perPage
+			out.Images, out.ImageCount, err = goonseshGalleryImages(ctx, repo, g.ID, page, perPage)
+			return err
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, out)
+	}
+}
+
+// goonseshAlbumFilter is the overview's filter: albums with pictures, and the scenes' filter
+// parameters where they apply to an album (performer, studio, tag, rating) — quality too, as the
+// album's photos on average (their short side, as for a scene's picture).
+func goonseshAlbumFilter(query url.Values) *models.GalleryFilterType {
+	filter := &models.GalleryFilterType{ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
+	if ids := goonseshIDs(query["performer"]); len(ids) > 0 {
+		filter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	}
+	if ids := goonseshIDs(query["studio"]); len(ids) > 0 {
+		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	}
+	if ids := goonseshIDs(query["tag"]); len(ids) > 0 {
+		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	}
+	if rating, _ := strconv.Atoi(query.Get("rating")); rating > 0 && rating <= 100 {
+		filter.Rating100 = &models.IntCriterionInput{Value: rating - 1, Modifier: models.CriterionModifierGreaterThan}
+	}
+	if rung, _ := strconv.Atoi(query.Get("quality")); goonseshQualityFloor[rung] != "" {
+		filter.AverageResolution = &models.ResolutionCriterionInput{Value: goonseshQualityFloor[rung], Modifier: models.CriterionModifierGreaterThan}
+	}
+	return filter
+}
+
+// goonseshAlbumCount is how many albums with pictures have a performer, studio or tag (the album
+// filter's lists).
+func goonseshAlbumCount(ctx context.Context, repo models.Repository, kind string, id int) int {
+	ids := []string{strconv.Itoa(id)}
+	filter := &models.GalleryFilterType{ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
+	switch kind {
+	case "performer":
+		filter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	case "studio":
+		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	default:
+		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+	}
+	zero := 0
+	_, n, err := repo.Gallery.Query(ctx, filter, &models.FindFilterType{PerPage: &zero})
+	if err != nil {
+		return 0
+	}
+	return n
+}

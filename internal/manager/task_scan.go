@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -533,7 +534,7 @@ func (f *handlerRequiredFilter) Accept(ctx context.Context, ff models.File) bool
 
 		f.FolderCache.Add(ctx, ff.Base().ParentFolderID.String(), true)
 
-		createGallery := instance.Config.GetCreateGalleriesFromFolders()
+		createGallery := instance.Config.GetCreateGalleriesFromFolders() || image.IsPhotoSet(filepath.Dir(path))
 		if !createGallery {
 			// check for presence of .forcegallery
 			forceGalleryPath := filepath.Join(filepath.Dir(path), ".forcegallery")
@@ -582,7 +583,19 @@ func newScanFilter(c *config.Config, repo models.Repository, minModTime time.Tim
 	}
 }
 
+// isAppleDouble: on a disk that is not its own, macOS keeps a file's metadata in "._name" beside it.
+// Never the file itself, whatever its extension says: ffprobe takes a "._photo.jpg" for a picture of
+// 0x0, and they are all alike, so one broken image joined the front of every photo set. Goonsesh fork.
+func isAppleDouble(path string, info fs.FileInfo) bool {
+	return !info.IsDir() && strings.HasPrefix(filepath.Base(path), "._")
+}
+
 func (f *scanFilter) Accept(ctx context.Context, path string, info fs.FileInfo, zipFilePath string) bool {
+	if isAppleDouble(path, info) {
+		logger.Debugf("Skipping %s as it is macOS metadata", path)
+		return false
+	}
+
 	if fsutil.IsPathInDir(f.generatedPath, path) {
 		logger.Warnf("Skipping %q as it overlaps with the generated folder", path)
 		return false
@@ -628,10 +641,16 @@ func (f *scanFilter) Accept(ctx context.Context, path string, info fs.FileInfo, 
 		return false
 	}
 
+	// Goonsesh fork: a zip that lies unpacked beside itself is one photo set, not two.
+	if isZipFile && !info.IsDir() && zipFilePath == "" && !image.IsPhotoSet(path) && image.IsUnpackedZip(path) {
+		logger.Debugf("Skipping %s as its unpacked folder is beside it", path)
+		return false
+	}
+
 	if isVideoFile && (s.ExcludeVideo || matchFileRegex(path, f.videoExcludeRegex)) {
 		logger.Debugf("Skipping %s as it matches video exclusion patterns", path)
 		return false
-	} else if (isImageFile || isZipFile) && (s.ExcludeImage || matchFileRegex(path, f.imageExcludeRegex)) {
+	} else if (isImageFile || isZipFile) && (s.ExcludeImage || matchFileRegex(path, f.imageExcludeRegex)) && !image.IsPhotoSet(path) {
 		logger.Debugf("Skipping %s as it matches image exclusion patterns", path)
 		return false
 	}

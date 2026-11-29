@@ -1,0 +1,191 @@
+//go:build !goonsesh_headless
+
+package main
+
+import (
+	_ "embed"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/stashapp/stash/internal/goonsesh"
+	"github.com/stashapp/stash/internal/manager/config"
+	"github.com/stashapp/stash/pkg/logger"
+)
+
+// The macOS menu bar: the white cloud alone (2026-10-24). Windows' and Linux's trays can be
+// light or dark, so they get the app icon, which reads on both.
+//
+//go:embed tray.png
+var trayIcon []byte
+
+//go:embed tray-color.png
+var trayIconColor []byte
+
+//go:embed appicon.png
+var appIcon []byte
+
+// This build has the window and the tray (see app_headless.go for the one without).
+const guiBuild = true
+
+const (
+	windowWidth  = 440
+	windowHeight = 640
+	// Written once the app has turned "start at login" on by itself, so a member who turned it off
+	// keeps it off.
+	autostartMarker = "autostart-set"
+)
+
+// runApp is the menu-bar / tray app around the server: one small window for setup and status,
+// hidden — not quit — when closed.
+func runApp(cfg *config.Config) {
+	local := fmt.Sprintf("http://localhost:%d", cfg.GetPort())
+
+	var window *application.WebviewWindow
+	showWindow := func() {
+		if window == nil {
+			return
+		}
+		window.SetURL(local + "/goonsesh/setup")
+		window.Show()
+		window.Focus()
+	}
+
+	app := application.New(application.Options{
+		Name:        "Goonsesh Server",
+		Description: "Your own library, on goonsesh.com",
+		Icon:        appIcon,
+		Mac: application.MacOptions{
+			// A menu-bar app: no Dock icon, keeps running with its window closed.
+			ActivationPolicy: application.ActivationPolicyAccessory,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+			// Not beside the exe: the install folder is not the place for a browser profile.
+			WebviewUserDataPath: filepath.Join(config.GoonseshDataDir(), "webview"),
+		},
+		Linux: application.LinuxOptions{
+			DisableQuitOnLastWindowClosed: true,
+			// Matches StartupWMClass in the .desktop file, so the window gets the app's icon.
+			ProgramName: "goonsesh-server",
+		},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.goonsesh.server",
+			// Opening the app again while it runs brings the window up.
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { showWindow() },
+		},
+	})
+
+	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "setup",
+		Title:            "Goonsesh Server",
+		Width:            windowWidth,
+		Height:           windowHeight,
+		DisableResize:    true,
+		URL:              local + "/goonsesh/setup",
+		BackgroundColour: application.NewRGB(255, 255, 255),
+		// Only on first run (or after being disconnected): once set up, the app starts quietly.
+		Hidden: !needsSetup(),
+	})
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		window.Hide()
+		e.Cancel()
+	})
+	goonsesh.AttachWindow(func() { window.Hide() })
+	goonsesh.AttachShowWindow(showWindow)
+	// Double-clicking the app again (Finder, Launchpad, Spotlight) brings the window back.
+	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
+		showWindow()
+	})
+
+	tray := app.SystemTray.New()
+	if runtime.GOOS == "darwin" {
+		tray.SetIcon(trayIcon)
+	} else {
+		tray.SetIcon(trayIconColor)
+	}
+	tray.SetTooltip("Goonsesh Server")
+
+	menu := app.NewMenu()
+	menu.Add("Open Goonsesh Server").OnClick(func(*application.Context) { showWindow() })
+	// goonsesh as this computer serves it (webapp.go), in the member's own browser, whichever it is.
+	openGoonsesh := func(page string) {
+		if agent := goonsesh.Current(); agent != nil {
+			base := agent.WebAppURL()
+			if base == "" {
+				base = agent.WebBase()
+			}
+			_ = app.Browser.OpenURL(base + page)
+		}
+	}
+	menu.Add("Open Goonsesh").OnClick(func(*application.Context) { openGoonsesh("/") })
+	menu.Add("Open My Library").OnClick(func(*application.Context) { openGoonsesh("/mylibrary") })
+	menu.Add("Manage library on this computer").OnClick(func(*application.Context) {
+		_ = app.Browser.OpenURL(local + "/")
+	})
+	// A newer version, when goonsesh.com names one: its page, in the member's browser.
+	menu.Add("Check for a newer version").OnClick(func(*application.Context) {
+		page := ""
+		if agent := goonsesh.Current(); agent != nil {
+			page = agent.WebBase() + "/mylibrary/computer"
+			if update := agent.Update(); update != nil {
+				page = update.Page
+			}
+		}
+		if page != "" {
+			_ = app.Browser.OpenURL(page)
+		}
+	})
+	menu.AddSeparator()
+	startAtLogin := menu.AddCheckbox("Start at login", autostartEnabled(app))
+	startAtLogin.OnClick(func(*application.Context) {
+		var err error
+		if startAtLogin.Checked() {
+			err = app.Autostart.Enable()
+		} else {
+			err = app.Autostart.Disable()
+		}
+		if err != nil {
+			logger.Warnf("[goonsesh] start at login: %v", err)
+			startAtLogin.SetChecked(autostartEnabled(app))
+		}
+	})
+	menu.AddSeparator()
+	menu.Add("Quit Goonsesh Server").OnClick(func(*application.Context) { app.Quit() })
+	tray.SetMenu(menu)
+
+	// Start with the computer by default — a library you can only reach while you remember to open
+	// an app is not much of a library. Done once; the menu turns it off for good.
+	marker := filepath.Join(config.GoonseshDataDir(), autostartMarker)
+	if _, err := os.Stat(marker); os.IsNotExist(err) {
+		if err := app.Autostart.Enable(); err == nil {
+			_ = os.MkdirAll(filepath.Dir(marker), 0o755)
+			_ = os.WriteFile(marker, []byte("1\n"), 0o644)
+			startAtLogin.SetChecked(true)
+		} else {
+			logger.Warnf("[goonsesh] could not turn on start at login: %v", err)
+		}
+	}
+
+	if err := app.Run(); err != nil {
+		logger.Errorf("[goonsesh] app: %v", err)
+	}
+}
+
+func needsSetup() bool {
+	if config.GetInstance().IsNewSystem() {
+		return true
+	}
+	agent := goonsesh.Current()
+	return agent == nil || !agent.Status().Paired
+}
+
+func autostartEnabled(app *application.App) bool {
+	enabled, err := app.Autostart.IsEnabled()
+	return err == nil && enabled
+}

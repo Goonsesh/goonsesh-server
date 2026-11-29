@@ -1,3 +1,70 @@
+# Goonsesh Server
+
+Your own video library — on your own computer, shown by [goonsesh.com](https://goonsesh.com).
+
+Goonsesh Server is a **fork of [Stash](https://github.com/stashapp/stash)**, the open-source library
+app, made to work with goonsesh. Your videos, their file names and the library database stay on your
+machine. You sign in with your goonsesh account once; after that goonsesh's own pages show your
+library, read straight from this server by your browser.
+
+- **The app:** one download — `Goonsesh-Server.dmg` (macOS), `Goonsesh-Server-Setup.exe` (Windows,
+  installs for the user, no admin), a `.deb` (Ubuntu/Debian 22.04+/12+) — with the server and its
+  web UI inside. Double-click: a small window asks you to sign in with goonsesh and pick your
+  folders, or to bring your existing Stash library over. Afterwards it lives in the menu bar / tray
+  and starts with your computer.
+- **Headless:** `goonsesh-server --headless` runs the server alone (a NAS, a machine without a
+  screen); setup is then done from another device's browser at `http://<server>:9977`. The app's
+  own setup screen answers its own computer only. The Linux tarball is a server-only build
+  (`-tags goonsesh_headless`: no window, no GTK) for any distro; both ship a systemd user unit.
+- **Ports and data:** 9977 is the server (Stash's own UI is still there, for everything goonsesh's
+  pages do not do yet). 9978 serves goonsesh's web app from this computer (`http://localhost:9978`),
+  fetched from goonsesh.com; `GOONSESH_WEB_PORT=off` turns that off. Data lives in
+  `~/Library/Application Support/Goonsesh Server` (macOS), `%AppData%\Goonsesh Server` (Windows),
+  `~/.config/goonsesh-server` (Linux); `GOONSESH_DATA_DIR` overrides it.
+- **Coming from Stash:** the setup finds a Stash in `~/.stash`, or you point it at the folder with
+  Stash's `config.yml` (beside the program on Windows, a container's config folder). Its database
+  is copied; pictures, covers and previews become Goonsesh Server's own files (hard links on the
+  same drive, copies otherwise), so nothing done here changes or deletes anything of Stash's. Scan
+  exclusions, metadata sources with their keys, installed scrapers and plugins and the sign-in come
+  along. A library folder that has another name on this computer can be placed during setup.
+- **Metadata:** after each scan new videos are filled in from
+  - metadata files beside them: a plain JSON file (see `internal/goonsesh/sidecar.go` for the
+    fields), yt-dlp's `<video>.info.json`, a Kodi/Jellyfin `<video>.nfo` or `movie.nfo`;
+  - the metadata databases you added on goonsesh's page for this computer — StashDB, ThePornDB,
+    FansDB, PMVStash or any stash-box, with your own key, which stays in this server's config;
+  - the performers, studios and tags the library already knows, found in the file's name.
+
+  Each fills only what is empty and adds names; a video marked organized is left alone.
+- **What goonsesh learns:** that this server exists, its name, version and the addresses your
+  browser can reach it at (a heartbeat every minute). Not your files, their names or your library.
+  When you connect the server, goonsesh asks whether it may recognise your videos ("Let goonsesh
+  recognise your videos", on unless you say no; the same switch is on your computer's page on
+  goonsesh afterwards). With it on, this server also sends fingerprints of your videos' frames and
+  what you filled in about each video: its title, date, studio code, director and description, its
+  performers, studio and categories, and its source links. goonsesh uses that to show a video's
+  clips, to tell clips of that footage where they are from, and to offer somebody else's copy of
+  the same footage what yours is filled in with — each fact as a suggestion they can take or leave.
+  Never sent: pictures, file names or paths, your ratings, what you watched or when. With it off
+  nothing is hashed or sent, and switching it off deletes what was sent.
+- **Build:** Go 1.26 (`GOTOOLCHAIN=go1.26.9`), `make pre-ui ui`, `scripts/goonsesh/fetch-ffmpeg.sh
+  windows|linux`, then `scripts/goonsesh/package-{macos,windows,linux}.sh` → `dist/<os>/`. Windows
+  cross-compiles (`brew install mingw-w64`); Linux builds in an Ubuntu 22.04 container
+  (Docker; on a Mac `colima start --vm-type vz --vz-rosetta`). `TARGET=preview` and `TARGET=sim`
+  build against other goonsesh backends (`scripts/goonsesh/targets.sh`). The desktop app is
+  `cmd/goonsesh` (Wails v3 window + tray, build tag `goonsesh_app`); `cmd/stash` is upstream's
+  entry point, kept for merging.
+- **What goonsesh adds:** `cmd/goonsesh` (the app), `internal/goonsesh/` (sign-in, Stash import,
+  metadata files, setup screen, the web app's mirror) and `internal/api/goonsesh*.go` (the routes
+  goonsesh's pages may call — an allowlist behind the owner's session token, never Stash's own
+  API). Stash's core is changed in as few places as possible so upstream releases merge cleanly.
+
+**License.** Like Stash, Goonsesh Server is free software under the
+[GNU AGPL-3.0](LICENSE); the source of every release is published. The goonsesh name and logo are
+trademarks of Goonsesh LLC and are not covered by that license. Everything below this line is Stash's
+own README.
+
+---
+
 # Stash
 
 [![Build](https://github.com/stashapp/stash/actions/workflows/build.yml/badge.svg?branch=develop&event=push)](https://github.com/stashapp/stash/actions/workflows/build.yml)

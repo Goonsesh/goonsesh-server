@@ -1,0 +1,18 @@
+# Goonsesh Server on a Linux machine without a screen, as your own user (it reads your Stash library
+# and keeps its own in ~/.config/goonsesh-server):
+#
+#   systemctl --user enable --now goonsesh-server
+#   sudo loginctl enable-linger "$USER"     # keep it running while you are logged out
+#
+# Then set it up from another device's browser at http://<this machine>:9977. On a desktop, use the
+# app instead (it starts itself at login) — not both.
+[Unit]
+Description=Goonsesh Server — your own library, on goonsesh.com
+
+[Service]
+ExecStart=/opt/goonsesh-server/goonsesh-server --headless
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

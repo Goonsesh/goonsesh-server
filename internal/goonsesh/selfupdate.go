@@ -1,0 +1,164 @@
+package goonsesh
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/stashapp/stash/pkg/logger"
+)
+
+// A Mac or a Windows computer installs the newer Goonsesh Server itself.
+//
+// goonsesh.com's small file (update.go) names the package for each system and its SHA-256. Once a
+// newer version is named and nobody is watching anything, the app downloads its package into the
+// temp folder, checks it against that sum, and hands it to a helper that outlives the app: on a Mac
+// a shell script that waits for the app to end, puts the new app where the old one is and opens it;
+// on Windows the installer itself, run without a window (it ends the app, installs, starts it). The
+// library is not touched by either.
+//
+// What makes the package trusted is goonsesh.com over HTTPS naming its sum — the package itself may
+// lie anywhere. A package whose sum differs is thrown away. A version that could not be installed
+// is tried again with the next look at goonsesh.com's file (twice a day), not in a loop.
+//
+// Not on Linux (the package manager does it) and not for a development build (no version number).
+// GOONSESH_NO_SELF_UPDATE=1 leaves it to the member.
+
+const (
+	selfUpdateCheckEvery = time.Minute
+	selfUpdateMaxBytes   = 1 << 30
+	selfUpdateOffEnv     = "GOONSESH_NO_SELF_UPDATE"
+	// Beside the pairing: the sum of the package that was installed last.
+	selfUpdateInstalledFile = "goonsesh-update-installed"
+)
+
+// packageKey names this computer's package in goonsesh.com's file; "" where the app does not
+// install updates itself.
+func packageKey(goos, goarch string) string {
+	switch {
+	case goos == "darwin" && (goarch == "arm64" || goarch == "amd64"):
+		return "macos-" + goarch
+	case goos == "windows" && goarch == "amd64":
+		return "windows"
+	}
+	return ""
+}
+
+// packageFor is the address and the sum of this computer's package of a release. The address must
+// be HTTPS — plain HTTP only where goonsesh itself is (a simulation on this computer).
+func packageFor(release *Release, key, webBase string) (address, sum string, ok bool) {
+	if release == nil || key == "" {
+		return "", "", false
+	}
+	address, sum = strings.TrimSpace(release.Downloads[key]), strings.ToLower(strings.TrimSpace(release.Sha256[key]))
+	secure := strings.HasPrefix(address, "https://") || (strings.HasPrefix(webBase, "http://") && strings.HasPrefix(address, "http://"))
+	if _, err := hex.DecodeString(sum); !secure || err != nil || len(sum) != 64 {
+		return "", "", false
+	}
+	return address, sum, true
+}
+
+// fetchPackage downloads a package into dir and returns its file once the sum is right.
+func fetchPackage(ctx context.Context, address, sum, dir, name string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := (&http.Client{Timeout: 30 * time.Minute}).Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the download answered %d", response.StatusCode)
+	}
+	path := filepath.Join(dir, name)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o700)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, selfUpdateMaxBytes+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && written > selfUpdateMaxBytes {
+		err = errors.New("the package is larger than a package can be")
+	}
+	if err == nil && hex.EncodeToString(hash.Sum(nil)) != sum {
+		err = errors.New("the package is not the one goonsesh.com names (checksum differs)")
+	}
+	if err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// WatchSelfUpdate installs a newer version when there is one and nobody is watching. stop ends
+// the server gently and the process with it; the helper started before it puts the new version in
+// place and starts it.
+func WatchSelfUpdate(ctx context.Context, stop func()) {
+	key := packageKey(runtime.GOOS, runtime.GOARCH)
+	if key == "" || os.Getenv(selfUpdateOffEnv) != "" {
+		return
+	}
+	if reason := selfUpdateImpossible(); reason != "" {
+		logger.Infof("[goonsesh] this app does not update itself: %s", reason)
+		return
+	}
+	tried := ""
+	for ctx.Err() == nil {
+		sleep(ctx, selfUpdateCheckEvery)
+		agent := Current()
+		if ctx.Err() != nil || agent == nil {
+			continue
+		}
+		release := agent.Update()
+		address, sum, ok := packageFor(release, key, agent.opts.WebBase)
+		if !ok || watchedAt(time.Now()) {
+			continue
+		}
+		// A package is installed once. If goonsesh.com's file names a version the package then
+		// turns out not to be, the app would otherwise install it again and again.
+		installed := filepath.Join(filepath.Dir(agent.opts.StatePath), selfUpdateInstalledFile)
+		if last, _ := os.ReadFile(installed); strings.TrimSpace(string(last)) == sum {
+			continue
+		}
+		// One try per look at goonsesh.com's file: the same release value is not tried twice.
+		if mark := release.Version + " " + sum + " " + updateSeenAt().String(); mark == tried {
+			continue
+		} else {
+			tried = mark
+		}
+		logger.Infof("[goonsesh] downloading Goonsesh Server %s", release.Version)
+		file, err := fetchPackage(ctx, address, sum, os.TempDir(), selfUpdateFileName())
+		if err != nil {
+			logger.Warnf("[goonsesh] the newer version was not installed: %v", err)
+			continue
+		}
+		if watchedAt(time.Now()) { // somebody started a film during the download
+			os.Remove(file)
+			tried = ""
+			continue
+		}
+		if err := startInstaller(file); err != nil {
+			os.Remove(file)
+			logger.Warnf("[goonsesh] the newer version was not installed: %v", err)
+			continue
+		}
+		_ = os.WriteFile(installed, []byte(sum+"\n"), 0o600)
+		logger.Infof("[goonsesh] installing Goonsesh Server %s — back in a moment", release.Version)
+		stop()
+		return
+	}
+}

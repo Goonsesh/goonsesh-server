@@ -41,7 +41,8 @@ func Start(exit chan int, faviconProvider FaviconProvider) {
 
 		c := config.GetInstance()
 		if !c.GetNoBrowser() {
-			openURLInBrowser("")
+			// goonsesh: the setup / status screen as a small window, not Stash's own UI
+			OpenSetupWindow()
 		}
 		writeStashIcon(faviconProvider)
 		startSystray(exit, faviconProvider)

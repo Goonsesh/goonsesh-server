@@ -1,4 +1,4 @@
-//go:build (!windows && !darwin) || !cgo
+//go:build (!windows && !darwin) || !cgo || goonsesh_app
 
 package desktop
 

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goonsesh Server</title>
+  <link rel="icon" type="image/png" href="/goonsesh/setup/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,800&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/goonsesh/setup/setup.css">
+</head>
+<body>
+  <main class="wizard">
+    <header class="brand">
+      <img src="/goonsesh/setup/logo.png" alt="Goonsesh" class="brand__logo">
+      <span class="brand__product">Server</span>
+    </header>
+
+    <section class="screen screen--center" data-screen="loading">
+      <div class="spinner" role="status" aria-label="Loading"></div>
+    </section>
+
+    <section class="screen" data-screen="connect" hidden>
+      <form class="screen__form" id="signin-form" novalidate>
+        <div class="screen__body">
+          <h1>Sign in with goonsesh</h1>
+          <p class="text dim" id="connect-text">Your videos stay on this computer. goonsesh opens in your browser: sign in there and click Connect.</p>
+          <p class="text dim" id="connect-waiting" hidden>Sign in in your browser and click Connect. This window moves on by itself.</p>
+          <p class="error" id="connect-error" hidden></p>
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn--primary" id="signin">Sign in</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="screen" data-screen="library" hidden>
+      <div class="screen__body">
+        <h1>Your library</h1>
+        <p class="signed-in" id="signed-in"></p>
+
+        <div id="stash-offer" hidden>
+          <p class="text"><strong>We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
+          <p class="text dim">Folders, scenes, tags, covers and your metadata sources come along. Stash itself stays as it is.</p>
+          <div id="stash-moved" hidden>
+            <p class="text">Where are these folders on this computer?</p>
+            <ul class="rows" id="stash-missing"></ul>
+          </div>
+        </div>
+
+        <div id="folders-step" hidden>
+          <p class="text">Which folders hold your videos and photos?</p>
+          <ul class="rows" id="folders"></ul>
+          <button type="button" class="link link--add" id="add-folder">+ Add a folder</button>
+          <label class="option"><input type="checkbox" id="with-photos" checked> <span>Photos too <small>Picture folders and zips become galleries.</small></span></label>
+        </div>
+
+        <div class="picker" id="browser" hidden>
+          <p class="text dim" id="browser-purpose" hidden></p>
+          <div class="picker__path">
+            <button type="button" class="link" id="browser-up">↑ Up</button>
+            <span id="browser-path"></span>
+          </div>
+          <ul class="picker__list" id="browser-list"></ul>
+          <form class="field picker__typed" id="browser-typed" novalidate>
+            <input type="text" id="browser-input" placeholder="Or paste a folder's path" autocomplete="off" spellcheck="false" aria-label="Folder path">
+          </form>
+          <div class="picker__actions">
+            <button type="button" class="link" id="browser-cancel">Cancel</button>
+            <button type="button" class="btn btn--primary btn--small" id="browser-choose">Use this folder</button>
+          </div>
+        </div>
+        <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
+        <p class="error" id="library-error" hidden></p>
+      </div>
+      <div class="actions" id="stash-actions" hidden>
+        <button type="button" class="btn btn--primary" id="use-stash">Use my Stash library</button>
+        <button type="button" class="btn btn--secondary" id="start-fresh">Start fresh</button>
+      </div>
+      <div class="actions" id="folder-actions" hidden>
+        <button type="button" class="btn btn--primary" id="continue" disabled>Continue</button>
+        <button type="button" class="btn btn--secondary" id="back-to-stash" hidden>Use my Stash library instead</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="working" hidden>
+      <div class="screen__body">
+        <h1>Setting up</h1>
+        <p class="text dim" id="job-text">Getting things ready…</p>
+        <div class="bar"><div class="bar__fill" id="job-bar"></div></div>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="done" hidden>
+      <div class="screen__body">
+        <h1>You're ready</h1>
+        <p class="text" id="done-text"></p>
+        <p class="text dim" id="premium-note" hidden>Watching from anywhere on goonsesh.com is part of Premium.</p>
+        <p class="text dim" id="tray-note" hidden>Goonsesh Server keeps running in your menu bar. You can close this window.</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn--primary" id="open-library">Open My Library</button>
+        <button type="button" class="btn btn--secondary" id="manage">Manage library on this computer</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      Based on <a href="https://github.com/stashapp/stash" target="_blank" rel="noopener">Stash</a> · AGPL-3.0 <span id="version"></span>
+    </footer>
+  </main>
+  <script src="/goonsesh/setup/setup.js"></script>
+</body>
+</html>

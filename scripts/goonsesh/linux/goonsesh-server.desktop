@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Goonsesh Server
+Comment=Your own video library, on goonsesh.com
+Exec=/opt/goonsesh-server/goonsesh-server
+Icon=goonsesh-server
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=goonsesh-server

@@ -161,6 +161,12 @@ func newCleanFilter(c *config.Config) *cleanFilter {
 }
 
 func (f *cleanFilter) Accept(ctx context.Context, path string, info fs.FileInfo, zipFilePath string) bool {
+	// What the scan took in before it knew them. Only the library's record: the file stays on the disk.
+	if isAppleDouble(path, info) {
+		logger.Infof("File is macOS metadata. Marking to clean: %q", path)
+		return false
+	}
+
 	//  #1102 - clean anything in generated path
 	generatedPath := f.generatedPath
 
@@ -237,7 +243,8 @@ func (f *cleanFilter) shouldCleanVideoFile(path string, stash *config.StashConfi
 }
 
 func (f *cleanFilter) shouldCleanGallery(path string, stash *config.StashConfig) bool {
-	if stash.ExcludeImage {
+	// A metadata file's photo set stays, like the scan takes it in (image.PhotoSet).
+	if stash.ExcludeImage && !image.IsPhotoSet(path) {
 		logger.Infof("File in stash library that excludes images. Marking to clean: \"%s\"", path)
 		return true
 	}
@@ -247,11 +254,18 @@ func (f *cleanFilter) shouldCleanGallery(path string, stash *config.StashConfig)
 		return true
 	}
 
+	// Goonsesh fork: a zip that lies unpacked beside itself is in the library as its folder.
+	if !image.IsPhotoSet(path) && image.IsUnpackedZip(path) {
+		logger.Infof("Zip has its unpacked folder beside it. Marking to clean: \"%s\"", path)
+		return true
+	}
+
 	return false
 }
 
 func (f *cleanFilter) shouldCleanImage(path string, stash *config.StashConfig) bool {
-	if stash.ExcludeImage {
+	// A metadata file's photo set stays, like the scan takes it in (image.PhotoSet).
+	if stash.ExcludeImage && !image.IsPhotoSet(path) {
 		logger.Infof("File in stash library that excludes images. Marking to clean: \"%s\"", path)
 		return true
 	}

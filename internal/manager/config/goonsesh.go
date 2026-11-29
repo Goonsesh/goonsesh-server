@@ -1,0 +1,53 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+// Goonsesh Server keeps its OWN data folder and port. It never reads a Stash install's config by
+// accident (Stash looks in ~/.stash), never writes into it, and both can run on the same machine at
+// the same time. Bringing an existing Stash library over is an explicit step in the setup screen
+// (internal/goonsesh/stashimport.go), which copies the database rather than sharing it.
+const (
+	goonseshPortDefault = 9977
+	goonseshConfigName  = "config.yml"
+)
+
+// GoonseshDataDir is where config, database, cache and generated files live by default:
+// ~/Library/Application Support/Goonsesh Server, %AppData%\Goonsesh Server, ~/.config/goonsesh-server.
+// GOONSESH_DATA_DIR overrides it (Docker, tests).
+func GoonseshDataDir() string {
+	if dir := os.Getenv("GOONSESH_DATA_DIR"); dir != "" {
+		return dir
+	}
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = homeDir
+	}
+	name := "Goonsesh Server"
+	if runtime.GOOS == "linux" {
+		name = "goonsesh-server"
+	}
+	return filepath.Join(base, name)
+}
+
+// GoonseshLogFile is where the server writes its log unless the config names another file: an app
+// started from the Finder or the Start menu has no terminal to print to.
+func GoonseshLogFile() string {
+	return filepath.Join(GoonseshDataDir(), "goonsesh-server.log")
+}
+
+// GoonseshUsePort makes this run listen on another port than the config's (which something else
+// has taken), without writing it down: the next start tries the configured one again.
+func (i *Config) GoonseshUsePort(port int) {
+	i.Lock()
+	defer i.Unlock()
+	_ = i.overrides.Set(Port, port)
+}
+
+// GoonseshDefaultConfigFile is the config file a fresh install is set up into.
+func GoonseshDefaultConfigFile() string {
+	return filepath.Join(GoonseshDataDir(), goonseshConfigName)
+}

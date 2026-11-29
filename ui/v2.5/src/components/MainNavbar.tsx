@@ -26,7 +26,6 @@ import {
   faBars,
   faChartColumn,
   faFilm,
-  faHeart,
   faImage,
   faImages,
   faMapMarkerAlt,
@@ -296,22 +295,7 @@ export const MainNavbar: React.FC = () => {
   function renderUtilityButtons() {
     return (
       <>
-        <Nav.Link
-          className="nav-utility"
-          href="https://opencollective.com/stashapp"
-          target="_blank"
-          onClick={handleDismiss}
-        >
-          <Button
-            className="minimal donate"
-            title={intl.formatMessage({ id: "donate" })}
-          >
-            <Icon icon={faHeart} />
-            <span className="d-none d-sm-inline">
-              {intl.formatMessage(messages.donate)}
-            </span>
-          </Button>
-        </Nav.Link>
+        {/* goonsesh: no Stash donation button — Stash is credited on the setup screen and in the README */}
         <NavLink
           className="nav-utility"
           exact
@@ -387,7 +371,15 @@ export const MainNavbar: React.FC = () => {
 
       <Navbar.Brand as="div" onClick={handleDismiss}>
         <Link to="/">
-          <Button className="minimal brand-link d-inline-block">Stash</Button>
+          {/* goonsesh: Goonsesh Server is a fork of Stash — goonsesh's mark, Stash credited in the setup screen and README */}
+          <Button className="minimal brand-link d-inline-flex align-items-center">
+            <img
+              src="goonsesh_icon.png"
+              alt=""
+              style={{ height: 22, width: 22, borderRadius: 6, marginRight: 8 }}
+            />
+            Goonsesh Server
+          </Button>
         </Link>
       </Navbar.Brand>
 

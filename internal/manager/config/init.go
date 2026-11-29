@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/knadh/koanf/providers/env"
@@ -27,9 +26,9 @@ var (
 
 	homeDir, _ = os.UserHomeDir()
 
+	// goonsesh: only our own data folder — never ./config.yml or ~/.stash (see goonsesh.go).
 	defaultConfigLocations = []string{
-		"config.yml",
-		filepath.Join(homeDir, ".stash", "config.yml"),
+		GoonseshDefaultConfigFile(),
 	}
 
 	// map of env vars to config keys
@@ -50,7 +49,7 @@ var errConfigNotFound = errors.New("config file not found")
 
 func init() {
 	pflag.IP("host", net.IPv4(0, 0, 0, 0), "ip address for the host")
-	pflag.Int("port", 9999, "port to serve from")
+	pflag.Int("port", goonseshPortDefault, "port to serve from")
 	pflag.StringVarP(&flags.configFilePath, "config", "c", "", "config file to use")
 	pflag.BoolVar(&flags.nobrowser, "nobrowser", false, "Don't open a browser window after launch")
 	pflag.StringP("ui-location", "u", "", "path to the webui")

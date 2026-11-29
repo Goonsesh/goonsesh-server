@@ -32,7 +32,9 @@ ifdef STASH_OUTPUT
   STASH_BINARY := $(STASH_OUTPUT)
   STASH_OUTPUT := -o $(STASH_OUTPUT)
 else
-  STASH_BINARY := stash
+  # goonsesh: the binary is goonsesh-server, not stash
+  STASH_BINARY := goonsesh-server
+  STASH_OUTPUT := -o goonsesh-server
 endif
 ifdef PHASHER_OUTPUT
   PHASHER_OUTPUT := -o $(PHASHER_OUTPUT)

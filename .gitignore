@@ -64,3 +64,9 @@ node_modules
 dist
 .DS_Store
 /.local*
+# goonsesh
+/goonsesh-server
+/dist
+
+# Built by scripts/goonsesh/package-windows.sh (icon, manifest, version of this build)
+/cmd/goonsesh/rsrc_windows_amd64.syso

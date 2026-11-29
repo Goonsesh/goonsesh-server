@@ -1,0 +1,593 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/stashapp/stash/pkg/logger"
+	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/txn"
+)
+
+// One scene of the library as goonsesh.com's post detail shows it, and the few things the owner may
+// change from there: favourite / save (goonsesh's like and bookmark), a cum (Stash's O-counter), a
+// view (Stash's play count), and the credits — performers, studio, categories (Stash tags) and source
+// links. Every write is named here; nothing else of Stash's API is reachable from outside the house.
+
+// goonsesh's own marks on a scene are Stash tags under a parent tag "Goonsesh", so they mean the same
+// thing in Stash's own UI (a filter away). They are never shown as categories.
+const (
+	goonseshTagParent   = "Goonsesh"
+	goonseshTagFavorite = "Goonsesh: Favorite"
+	goonseshTagSaved    = "Goonsesh: Saved"
+	goonseshTagPrefix   = "Goonsesh: "
+)
+
+func isGoonseshMarkTag(name string) bool {
+	return name == goonseshTagParent || strings.HasPrefix(name, goonseshTagPrefix)
+}
+
+type goonseshFileInfo struct {
+	Name       string  `json:"name"`
+	Size       int64   `json:"size"`
+	Duration   float64 `json:"duration"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	Format     string  `json:"format"`
+	VideoCodec string  `json:"videoCodec"`
+	AudioCodec string  `json:"audioCodec"`
+	FrameRate  float64 `json:"frameRate"`
+	BitRate    int64   `json:"bitRate"`
+	// Where the file is on this computer, and how the databases know it. Read by the owner's own
+	// browser straight from this server; goonsesh never sees it.
+	Path   string `json:"path"`
+	OSHash string `json:"oshash,omitempty"`
+	PHash  string `json:"phash,omitempty"`
+}
+
+type goonseshSceneDetail struct {
+	goonseshScene
+	Details        string             `json:"details"`
+	ProductionDate string             `json:"productionDate,omitempty"`
+	Galleries      []goonseshGallery  `json:"galleries"`
+	Code           string             `json:"code"`
+	Director       string             `json:"director"`
+	AddedAt        string             `json:"addedAt"`
+	PlayCount      int                `json:"playCount"`
+	PlayDuration   float64            `json:"playDuration"`
+	LastPlayedAt   string             `json:"lastPlayedAt,omitempty"`
+	Organized      bool               `json:"organized"`
+	Files          []goonseshFileInfo `json:"files"`
+	goonseshSceneHistory
+}
+
+func goonseshSceneDetailFor(ctx context.Context, repo models.Repository, scene *models.Scene) (goonseshSceneDetail, error) {
+	detail := goonseshSceneDetail{
+		Details: scene.Details, Code: scene.Code, Director: scene.Director, Organized: scene.Organized,
+		AddedAt:      scene.CreatedAt.Format(time.RFC3339),
+		PlayDuration: scene.PlayDuration, Files: []goonseshFileInfo{},
+	}
+	detail.goonseshScene = goonseshSceneFor(ctx, repo, scene)
+	var err error
+	if scene.ProductionDate != nil {
+		detail.ProductionDate = scene.ProductionDate.String()
+	}
+	detail.Galleries = goonseshSceneGalleries(ctx, repo, scene)
+	detail.goonseshSceneHistory = goonseshHistoryFor(ctx, repo, scene)
+	if detail.PlayCount, err = repo.Scene.CountViews(ctx, scene.ID); err != nil {
+		return detail, err
+	}
+	if last, err := repo.Scene.GetManyLastViewed(ctx, []int{scene.ID}); err == nil && len(last) == 1 && last[0] != nil {
+		detail.LastPlayedAt = last[0].Format(time.RFC3339)
+	}
+	if err := scene.LoadFiles(ctx, repo.Scene); err == nil {
+		for _, f := range scene.Files.List() {
+			detail.Files = append(detail.Files, goonseshFileInfo{
+				Name: f.Basename, Size: f.Size, Duration: f.Duration, Width: f.Width, Height: f.Height,
+				Format: f.Format, VideoCodec: f.VideoCodec, AudioCodec: f.AudioCodec, FrameRate: f.FrameRate,
+				BitRate: f.BitRate, Path: f.Path,
+				OSHash: f.Fingerprints.GetString(models.FingerprintTypeOshash),
+				PHash:  goonseshPHash(f.Fingerprints),
+			})
+		}
+	}
+	return detail, nil
+}
+
+func goonseshSceneFromRequest(r *http.Request) *models.Scene {
+	scene, _ := r.Context().Value(sceneKey).(*models.Scene)
+	return scene
+}
+
+// writeGoonseshSceneDetail answers with the scene as it is now — after a write, so the page shows what was
+// actually stored.
+func writeGoonseshSceneDetail(w http.ResponseWriter, r *http.Request, repo models.Repository, id int) {
+	var detail goonseshSceneDetail
+	err := txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+		scene, err := repo.Scene.Find(ctx, id)
+		if err != nil {
+			return err
+		}
+		if scene == nil {
+			return errors.New("scene not found")
+		}
+		detail, err = goonseshSceneDetailFor(ctx, repo, scene)
+		return err
+	})
+	if err != nil {
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, detail)
+}
+
+func goonseshSceneDetailHandler(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeGoonseshSceneDetail(w, r, repo, goonseshSceneFromRequest(r).ID)
+	}
+}
+
+func readGoonseshBody(r *http.Request, into any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(into)
+}
+
+// readGoonseshBulk reads a body that names many videos.
+func readGoonseshBulk(r *http.Request, into any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(into)
+}
+
+// goonseshMarkTag finds (or makes) one of goonsesh's own tags, under the "Goonsesh" parent.
+func goonseshMarkTag(ctx context.Context, repo models.Repository, name string) (int, error) {
+	if tag, err := repo.Tag.FindByName(ctx, name, true); err != nil {
+		return 0, err
+	} else if tag != nil {
+		return tag.ID, nil
+	}
+	parent, err := repo.Tag.FindByName(ctx, goonseshTagParent, true)
+	if err != nil {
+		return 0, err
+	}
+	if parent == nil {
+		p := models.NewTag()
+		p.Name = goonseshTagParent
+		p.Description = "Marks set on goonsesh.com — favourites and saved scenes."
+		if err := repo.Tag.Create(ctx, &models.CreateTagInput{Tag: &p}); err != nil {
+			return 0, err
+		}
+		parent = &p
+	}
+	t := models.NewTag()
+	t.Name = name
+	t.ParentIDs = models.NewRelatedIDs([]int{parent.ID})
+	if err := repo.Tag.Create(ctx, &models.CreateTagInput{Tag: &t}); err != nil {
+		return 0, err
+	}
+	return t.ID, nil
+}
+
+// goonseshSceneMark sets or clears favourite / saved: {"on": true}.
+func goonseshSceneMark(repo models.Repository, tagName string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On bool `json:"on"`
+		}
+		if err := readGoonseshBody(r, &in); err != nil {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+			return
+		}
+		scene := goonseshSceneFromRequest(r)
+		err := txn.WithTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			tagID, err := goonseshMarkTag(ctx, repo, tagName)
+			if err != nil {
+				return err
+			}
+			mode := models.RelationshipUpdateModeRemove
+			if in.On {
+				mode = models.RelationshipUpdateModeAdd
+			}
+			partial := models.NewScenePartial()
+			partial.TagIDs = &models.UpdateIDs{IDs: []int{tagID}, Mode: mode}
+			_, err = repo.Scene.UpdatePartial(ctx, scene.ID, partial)
+			return err
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeGoonseshSceneDetail(w, r, repo, scene.ID)
+	}
+}
+
+// goonseshSceneO logs a cum — Stash's O-counter, with its date.
+func goonseshSceneO(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		scene := goonseshSceneFromRequest(r)
+		// {"undo": true} takes the latest one back, {"remove": time} that one; nothing: one more.
+		var change goonseshHistoryChange
+		if r.ContentLength != 0 {
+			_ = readGoonseshBody(r, &change)
+		}
+		var count int
+		err := txn.WithTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			var dates []time.Time
+			var err error
+			if remove, which := change.removal(); remove {
+				dates, err = repo.Scene.DeleteO(ctx, scene.ID, which)
+			} else {
+				dates, err = repo.Scene.AddO(ctx, scene.ID, []time.Time{time.Now()})
+			}
+			count = len(dates)
+			return err
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]int{"oCount": count})
+	}
+}
+
+// goonseshSceneView counts a watch — Stash's play count and play time: {"seconds": 42}.
+func goonseshSceneView(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// {"undo": true} / {"remove": time} take a watch back out of the history.
+		var in goonseshHistoryChange
+		_ = readGoonseshBody(r, &in)
+		scene := goonseshSceneFromRequest(r)
+		var count int
+		err := txn.WithTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			if remove, which := in.removal(); remove {
+				dates, err := repo.Scene.DeleteViews(ctx, scene.ID, which)
+				count = len(dates)
+				return err
+			}
+			dates, err := repo.Scene.AddViews(ctx, scene.ID, []time.Time{time.Now()})
+			if err != nil {
+				return err
+			}
+			count = len(dates)
+			if in.Seconds > 0 && in.Seconds < 24*3600 {
+				seconds := in.Seconds
+				_, err = repo.Scene.SaveActivity(ctx, scene.ID, nil, &seconds)
+			}
+			return err
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]int{"playCount": count})
+	}
+}
+
+// goonseshCreditChange is one edit from the post detail's tag panel.
+type goonseshCreditChange struct {
+	Action string `json:"action"` // "add" | "remove"
+	Type   string `json:"type"`   // "performer" | "studio" | "tag" | "scene" | "video" (album) | "gallery" (scene)
+	ID     int    `json:"id"`     // an existing performer / studio / tag (or album, scene) of this library
+	Name   string `json:"name"`   // or a name: found in the library, or added to it
+	URL    string `json:"url"`    // scene: the source link
+	Title  string `json:"title"`  // scene: its title
+}
+
+func cleanGoonseshName(name string) string {
+	return strings.Join(strings.Fields(name), " ")
+}
+
+// goonseshCreditID resolves a credit to the library's own id: by id, else by name — found without
+// regard to case, or added.
+func goonseshCreditID(ctx context.Context, repo models.Repository, kind string, id int, name string) (int, error) {
+	if id > 0 {
+		return id, nil
+	}
+	name = cleanGoonseshName(name)
+	if name == "" || len(name) > 200 {
+		return 0, errors.New("name missing")
+	}
+	switch kind {
+	case "performer":
+		found, err := repo.Performer.FindByNames(ctx, []string{name}, true)
+		if err != nil {
+			return 0, err
+		}
+		if len(found) > 0 && found[0] != nil {
+			return found[0].ID, nil
+		}
+		p := models.NewPerformer()
+		p.Name = name
+		if err := repo.Performer.Create(ctx, &models.CreatePerformerInput{Performer: &p}); err != nil {
+			return 0, err
+		}
+		return p.ID, nil
+	case "studio":
+		found, err := repo.Studio.FindByName(ctx, name, true)
+		if err != nil {
+			return 0, err
+		}
+		if found != nil {
+			return found.ID, nil
+		}
+		s := models.NewStudio()
+		s.Name = name
+		if err := repo.Studio.Create(ctx, &models.CreateStudioInput{Studio: &s}); err != nil {
+			return 0, err
+		}
+		return s.ID, nil
+	case "tag":
+		if isGoonseshMarkTag(name) {
+			return 0, errors.New("reserved name")
+		}
+		found, err := repo.Tag.FindByName(ctx, name, true)
+		if err != nil {
+			return 0, err
+		}
+		if found != nil {
+			return found.ID, nil
+		}
+		t := models.NewTag()
+		t.Name = name
+		if err := repo.Tag.Create(ctx, &models.CreateTagInput{Tag: &t}); err != nil {
+			return 0, err
+		}
+		return t.ID, nil
+	}
+	return 0, errors.New("unknown type")
+}
+
+func goonseshSceneCredits(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in goonseshCreditChange
+		if err := readGoonseshBody(r, &in); err != nil || (in.Action != "add" && in.Action != "remove") {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+			return
+		}
+		scene := goonseshSceneFromRequest(r)
+		mode := models.RelationshipUpdateModeAdd
+		if in.Action == "remove" {
+			mode = models.RelationshipUpdateModeRemove
+		}
+		err := txn.WithTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			partial := models.NewScenePartial()
+			switch in.Type {
+			case "performer", "tag":
+				id, err := goonseshCreditID(ctx, repo, in.Type, in.ID, in.Name)
+				if err != nil {
+					return err
+				}
+				update := &models.UpdateIDs{IDs: []int{id}, Mode: mode}
+				if in.Type == "performer" {
+					partial.PerformerIDs = update
+				} else {
+					partial.TagIDs = update
+				}
+			case "studio":
+				if in.Action == "remove" {
+					partial.StudioID = models.NewOptionalIntPtr(nil)
+				} else {
+					id, err := goonseshCreditID(ctx, repo, "studio", in.ID, in.Name)
+					if err != nil {
+						return err
+					}
+					partial.StudioID = models.NewOptionalInt(id)
+				}
+			case "gallery":
+				// A photo album under this scene (it takes over what the scene says), or off it.
+				return goonseshLinkAlbum(ctx, repo, in.ID, scene.ID, in.Action == "add")
+			case "scene":
+				link := strings.TrimSpace(in.URL)
+				if link != "" {
+					if len(link) > 2000 || !(strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://")) {
+						return errors.New("invalid link")
+					}
+					partial.URLs = &models.UpdateStrings{Values: []string{link}, Mode: mode}
+				}
+				if title := cleanGoonseshName(in.Title); in.Action == "add" && title != "" {
+					partial.Title = models.NewOptionalString(title)
+				}
+				if link == "" && in.Action == "remove" {
+					return errors.New("link missing")
+				}
+			default:
+				return errors.New("unknown type")
+			}
+			_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
+			return err
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if in.Type == "gallery" && in.Action == "add" {
+			if err := goonseshAutoCover(r.Context(), repo, scene.ID); err != nil {
+				logger.Warnf("goonsesh: cover of scene %d from its photos: %v", scene.ID, err)
+			}
+		}
+		writeGoonseshSceneDetail(w, r, repo, scene.ID)
+	}
+}
+
+// goonseshNamed is a performer, studio or tag with how many scenes of the library have it (the
+// filter panel's lists ask for the counts).
+type goonseshNamed struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Scenes *int   `json:"scenes,omitempty"`
+	Albums *int   `json:"albums,omitempty"` // with &of=albums: the album filter's lists
+}
+
+// goonseshNameCriterion holds a scene query to one performer, studio or tag.
+func goonseshNameCriterion(kind string, id int) *models.SceneFilterType {
+	ids := []string{strconv.Itoa(id)}
+	switch kind {
+	case "performer":
+		return &models.SceneFilterType{Performers: &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}}
+	case "studio":
+		return &models.SceneFilterType{Studios: &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}}
+	default:
+		return &models.SceneFilterType{Tags: &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}}
+	}
+}
+
+func goonseshSceneCount(ctx context.Context, repo models.Repository, filter *models.SceneFilterType, q ...*string) int {
+	zero := 0
+	find := &models.FindFilterType{PerPage: &zero}
+	if len(q) > 0 {
+		find.Q = q[0]
+	}
+	result, err := repo.Scene.Query(ctx, models.SceneQueryOptions{
+		QueryOptions: models.QueryOptions{FindFilter: find, Count: true},
+		SceneFilter:  filter,
+	})
+	if err != nil {
+		return 0
+	}
+	return result.Count
+}
+
+// goonseshNames is the library's own performers / studios / tags, most scenes first:
+//   - the tag panel's typeahead: ?type=performer&q=mia (8 names);
+//   - the filter panel's lists: &page=2&per_page=24&counts=1 — each with its scene count, names
+//     without a scene left out, and whether there is a next page;
+//   - the names of picked ids: &ids=3,9.
+func goonseshNames(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		kind := query.Get("type")
+		if kind != "performer" && kind != "studio" && kind != "tag" {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown type"})
+			return
+		}
+		q := strings.TrimSpace(query.Get("q"))
+		page, _ := strconv.Atoi(query.Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		limit, _ := strconv.Atoi(query.Get("per_page"))
+		if limit < 1 || limit > 60 {
+			limit = 8
+		}
+		withCounts := query.Get("counts") == "1"
+		// The album overview's filter counts albums, most albums first.
+		ofAlbums := query.Get("of") == "albums"
+		ids := goonseshIDs(query["ids"])
+		sort, desc := "scenes_count", models.SortDirectionEnumDesc
+		if ofAlbums {
+			sort = "galleries_count"
+		}
+		find := &models.FindFilterType{Page: &page, PerPage: &limit, Sort: &sort, Direction: &desc}
+		if q != "" {
+			find.Q = &q
+		}
+		out := []goonseshNamed{}
+		hasMore := false
+		err := txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			var found []goonseshRef
+			if len(ids) > 0 {
+				for _, raw := range ids {
+					id, _ := strconv.Atoi(raw)
+					switch kind {
+					case "performer":
+						if p, err := repo.Performer.Find(ctx, id); err == nil && p != nil {
+							found = append(found, goonseshRef{ID: p.ID, Name: p.Name})
+						}
+					case "studio":
+						if st, err := repo.Studio.Find(ctx, id); err == nil && st != nil {
+							found = append(found, goonseshRef{ID: st.ID, Name: st.Name})
+						}
+					case "tag":
+						if t, err := repo.Tag.Find(ctx, id); err == nil && t != nil {
+							found = append(found, goonseshRef{ID: t.ID, Name: t.Name})
+						}
+					}
+				}
+			} else {
+				switch kind {
+				case "performer":
+					performers, _, err := repo.Performer.Query(ctx, nil, find)
+					if err != nil {
+						return err
+					}
+					for _, p := range performers {
+						found = append(found, goonseshRef{ID: p.ID, Name: p.Name})
+					}
+				case "studio":
+					studios, _, err := repo.Studio.Query(ctx, nil, find)
+					if err != nil {
+						return err
+					}
+					for _, st := range studios {
+						found = append(found, goonseshRef{ID: st.ID, Name: st.Name})
+					}
+				case "tag":
+					tags, _, err := repo.Tag.Query(ctx, nil, find)
+					if err != nil {
+						return err
+					}
+					for _, t := range tags {
+						found = append(found, goonseshRef{ID: t.ID, Name: t.Name})
+					}
+				}
+				hasMore = len(found) == limit
+			}
+			for _, ref := range found {
+				if kind == "tag" && isGoonseshMarkTag(ref.Name) {
+					continue
+				}
+				item := goonseshNamed{ID: ref.ID, Name: ref.Name}
+				if withCounts {
+					var n int
+					if ofAlbums {
+						n = goonseshAlbumCount(ctx, repo, kind, ref.ID)
+						item.Albums = &n
+					} else {
+						n = goonseshSceneCount(ctx, repo, goonseshNameCriterion(kind, ref.ID))
+						item.Scenes = &n
+					}
+					if n == 0 && len(ids) == 0 {
+						// Most first: from here on nothing has any.
+						hasMore = false
+						continue
+					}
+				}
+				out = append(out, item)
+			}
+			return nil
+		})
+		if err != nil {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]any{"items": out, "hasMore": hasMore})
+	}
+}
+
+// goonseshMarkFilter narrows a scene query to favourites or saved scenes (?only=favorite|saved).
+func goonseshMarkFilter(ctx context.Context, repo models.Repository, only string) (*models.HierarchicalMultiCriterionInput, error) {
+	name := map[string]string{"favorite": goonseshTagFavorite, "saved": goonseshTagSaved}[only]
+	if name == "" {
+		return nil, nil
+	}
+	tag, err := repo.Tag.FindByName(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
+	id := -1 // nothing marked yet: matches nothing
+	if tag != nil {
+		id = tag.ID
+	}
+	return &models.HierarchicalMultiCriterionInput{Value: []string{strconv.Itoa(id)}, Modifier: models.CriterionModifierIncludes}, nil
+}
+
+// goonseshPHash: the perceptual hash as the databases print it (hex).
+func goonseshPHash(fingerprints models.Fingerprints) string {
+	if value := fingerprints.GetInt64(models.FingerprintTypePhash); value != 0 {
+		return strconv.FormatUint(uint64(value), 16)
+	}
+	return ""
+}

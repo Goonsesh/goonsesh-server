@@ -187,6 +187,11 @@ func makeGithubRequest(ctx context.Context, url string, output interface{}) erro
 // is used, otherwise it uses the release that is tagged with "latest_develop"
 // which is the latest pre-release build.
 func GetLatestRelease(ctx context.Context) (*LatestRelease, error) {
+	// goonsesh: Stash's packages are not this program; a newer Goonsesh Server is named by
+	// goonsesh.com (internal/goonsesh/update.go).
+	if build.UpdateRepo() == "stashapp/stash" {
+		return nil, errors.New("Goonsesh Server is updated from goonsesh.com, not from Stash's releases")
+	}
 	arch := runtime.GOARCH
 
 	// https://en.wikipedia.org/wiki/Comparison_of_ARM_cores

@@ -39,6 +39,9 @@ import { ManualProvider } from "./components/Help/context";
 import { InteractiveProvider } from "./hooks/Interactive/context";
 import { ReleaseNotesDialog } from "./components/Dialogs/ReleaseNotesDialog";
 import { releaseNotes } from "./docs/en/ReleaseNotes";
+
+// goonsesh: see maybeRenderReleaseNotes
+const HIDE_STASH_RELEASE_NOTES = true;
 import { getPlatformURL } from "./core/createClient";
 import { lazyComponent } from "./utils/lazyComponent";
 import { isPlatformUniquelyRenderedByApple } from "./utils/apple";
@@ -282,6 +285,10 @@ export const App: React.FC = () => {
   }
 
   function maybeRenderReleaseNotes() {
+    // goonsesh: Stash's own release notes are not Goonsesh Server's — never pop them up.
+    if (HIDE_STASH_RELEASE_NOTES) {
+      return;
+    }
     if (setupMatch || !systemStatusData || config.loading || config.error) {
       return;
     }
@@ -310,7 +317,7 @@ export const App: React.FC = () => {
     );
   }
 
-  const title = config.data?.configuration.ui.title || "Stash";
+  const title = config.data?.configuration.ui.title || "Goonsesh Server";
   const titleProps = makeTitleProps(title);
   const htmlAttributes = { lang: language };
 

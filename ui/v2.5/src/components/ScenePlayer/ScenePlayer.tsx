@@ -945,8 +945,8 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
       player
         .mediaSession()
         .setMetadata(
-          scene?.title ?? "Stash",
-          scene?.studio?.name ?? performers ?? "Stash",
+          scene?.title ?? "Goonsesh Server",
+          scene?.studio?.name ?? performers ?? "Goonsesh Server",
           scene.paths.screenshot || ""
         );
     }, [getPlayer, scene]);

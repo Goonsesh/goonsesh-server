@@ -1,4 +1,4 @@
-//go:build (windows || darwin) && cgo
+//go:build (windows || darwin) && cgo && !goonsesh_app
 
 package desktop
 
@@ -27,7 +27,7 @@ func startSystray(exit chan int, faviconProvider FaviconProvider) {
 		if runtime.GOOS == "darwin" {
 			location = "menu bar"
 		}
-		SendNotification("Stash has moved!", "Stash now runs in your "+location+", instead of a terminal window.")
+		SendNotification("Goonsesh Server is running", "You'll find it in your "+location+".")
 		c.SetBool(config.ShowOneTimeMovedNotification, false)
 		if err := c.Write(); err != nil {
 			logger.Errorf("Error while writing configuration file: %v", err)
@@ -58,11 +58,13 @@ func startSystray(exit chan int, faviconProvider FaviconProvider) {
 
 func systrayInitialize(exit chan<- int, faviconProvider FaviconProvider) {
 	favicon := faviconProvider.GetFavicon()
-	systray.SetTemplateIcon(favicon, favicon)
+	// goonsesh: the coloured goonsesh mark, not a template silhouette
+	systray.SetIcon(favicon)
 	c := config.GetInstance()
-	systray.SetTooltip(fmt.Sprintf("🟢 Stash is Running on port %d.", c.GetPort()))
+	systray.SetTooltip(fmt.Sprintf("Goonsesh Server is running on port %d", c.GetPort()))
 
-	openStashButton := systray.AddMenuItem("Open Stash", "Open a browser window to Stash")
+	openStashButton := systray.AddMenuItem("Open Goonsesh Server", "Status, sign-in and setup")
+	manageButton := systray.AddMenuItem("Manage library", "Folders, scans and settings on this computer")
 	var menuItems []string
 	systray.AddSeparator()
 	if !c.IsNewSystem() {
@@ -89,12 +91,14 @@ func systrayInitialize(exit chan<- int, faviconProvider FaviconProvider) {
 		// systray.AddSeparator()
 	}
 
-	quitStashButton := systray.AddMenuItem("Quit Stash Server", "Quits the Stash server")
+	quitStashButton := systray.AddMenuItem("Quit Goonsesh Server", "Stops Goonsesh Server")
 
 	go func() {
 		for {
 			select {
 			case <-openStashButton.ClickedCh:
+				OpenSetupWindow()
+			case <-manageButton.ClickedCh:
 				openURLInBrowser("")
 			case <-quitStashButton.ClickedCh:
 				exit <- 0

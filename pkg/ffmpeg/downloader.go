@@ -8,7 +8,13 @@ func GetFFmpegURL() []string {
 	var urls []string
 	switch runtime.GOOS {
 	case "darwin":
-		urls = []string{"https://evermeet.cx/ffmpeg/getrelease/zip", "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip"}
+		// goonsesh: evermeet.cx, Stash's source, answers 410 Gone since 2026-11. The same fixed
+		// release scripts/goonsesh/fetch-ffmpeg.sh puts inside the app.
+		base := "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1"
+		if runtime.GOARCH == "amd64" {
+			base = "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1"
+		}
+		urls = []string{base + "/ffmpeg.zip", base + "/ffprobe.zip"}
 	case "linux":
 		switch runtime.GOARCH {
 		case "amd64":
