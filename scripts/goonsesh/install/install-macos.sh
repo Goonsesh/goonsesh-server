@@ -12,6 +12,9 @@
 # What it does, and nothing else: reads the current version's address and checksum from goonsesh.com,
 # downloads the .dmg, checks it, copies "Goonsesh Server.app" into Applications and opens it. No sudo.
 #
+# ASCII only below, and ${NAME} in messages: macOS ships bash 3.2, which reads a byte above 127
+# right after $NAME as part of the name ("VERSION?: unbound variable").
+#
 # For testing: GOONSESH_MANIFEST (another manifest URL), GOONSESH_APP_DIR (another folder than
 # /Applications), GOONSESH_NO_OPEN=1 (do not start the app).
 set -euo pipefail
@@ -43,10 +46,10 @@ field() { plutil -extract "$1" raw -o - "$WORK/manifest.json" 2>/dev/null || tru
 VERSION="$(field version)"
 URL="$(field "downloads.macos-$ARCH")"
 SUM="$(field "sha256.macos-$ARCH")"
-[ -n "$URL" ] || fail "there is no download for this Mac ($ARCH) yet"
+[ -n "$URL" ] || fail "there is no download for this Mac (${ARCH}) yet"
 [ -n "$SUM" ] || fail "the download has no checksum"
 
-say "Downloading Goonsesh Server $VERSION…"
+say "Downloading Goonsesh Server ${VERSION}..."
 curl -fL --progress-bar "$URL" -o "$WORK/app.dmg" || fail "the download failed"
 [ "$(shasum -a 256 "$WORK/app.dmg" | cut -d' ' -f1)" = "$SUM" ] || fail "the download is damaged (checksum differs)"
 
@@ -63,13 +66,13 @@ fi
 
 # An update: the running app holds its library open.
 if pgrep -xq goonsesh-server; then
-  say "Stopping the running Goonsesh Server…"
+  say "Stopping the running Goonsesh Server..."
   osascript -e 'tell application id "com.goonsesh.server" to quit' >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq goonsesh-server || break; sleep 1; done
   pkill -x goonsesh-server 2>/dev/null || true
 fi
 
-say "Installing into $DEST…"
+say "Installing into ${DEST}..."
 rm -rf "$DEST/$APP_NAME"
 ditto "$MOUNT/$APP_NAME" "$DEST/$APP_NAME"
 # Nothing here was marked by a browser; this only matters if the folder itself passes a mark on.
@@ -77,8 +80,8 @@ xattr -dr com.apple.quarantine "$DEST/$APP_NAME" 2>/dev/null || true
 
 if [ -z "${GOONSESH_NO_OPEN:-}" ]; then
   open "$DEST/$APP_NAME"
-  say "Goonsesh Server $VERSION is installed and starting — look for its icon in the menu bar."
+  say "Goonsesh Server ${VERSION} is installed and starting: look for its icon in the menu bar."
 else
-  say "Goonsesh Server $VERSION is installed in $DEST."
+  say "Goonsesh Server ${VERSION} is installed in ${DEST}."
 fi
-echo "To remove it: quit it from the menu bar and delete \"$DEST/$APP_NAME\"."
+echo "To remove it: quit it from the menu bar and delete \"$DEST/${APP_NAME}\"."
