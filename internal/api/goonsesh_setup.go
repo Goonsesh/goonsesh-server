@@ -401,6 +401,8 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 			url = agent.Status().ConnectURL
 		case "library":
 			url = agent.WebBase() + "/mylibrary"
+		case "screen": // photos on this computer's screen: chosen on goonsesh.com's computer page
+			url = agent.WebBase() + "/mylibrary/computer?computer=" + agent.Status().ServerID + "#screen"
 		case "update": // how to install a newer version by hand, where the app cannot do it itself
 			url = agent.WebBase() + "/mylibrary/connect?update=1"
 		case "manage":
@@ -432,7 +434,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 // not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
 // lead.
 func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, host string) string {
-	if url == "" || target != "signin" && target != "library" && target != "update" || !strings.HasPrefix(url, agent.WebBase()) {
+	if url == "" || target != "signin" && target != "library" && target != "update" && target != "screen" || !strings.HasPrefix(url, agent.WebBase()) {
 		return url
 	}
 	local := agent.WebAppURL()

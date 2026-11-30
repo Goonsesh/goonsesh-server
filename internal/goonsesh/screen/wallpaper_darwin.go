@@ -61,9 +61,28 @@ static char *gsDesktopImage(void) {
 import "C"
 
 import (
+	"encoding/base64"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
 	"unsafe"
 )
+
+// Since macOS 14 the background lives in the wallpaper store (one file), per display and per Space,
+// with the member's own options (shuffle, dynamic, a fill colour). Setting a picture through
+// NSWorkspace turns that store into per-display, per-Space entries, and setting the old picture back
+// the same way brings the picture back but not the rest (measured 2026-12-01 on macOS 27). So the
+// store itself is kept when this app first changes the background, and put back when it is turned
+// off: WallpaperAgent is restarted to read it again, exactly as it was.
+func wallpaperStorePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Application Support", "com.apple.wallpaper", "Store", "Index.plist")
+}
 
 func wallpaperSupport() string { return "" }
 
@@ -78,17 +97,46 @@ func setWallpaper(path string) error {
 }
 
 func currentWallpaper() map[string]string {
-	cpath := C.gsDesktopImage()
-	if cpath == nil {
+	values := map[string]string{}
+	if cpath := C.gsDesktopImage(); cpath != nil {
+		values["path"] = C.GoString(cpath)
+		C.free(unsafe.Pointer(cpath))
+	}
+	if store := wallpaperStorePath(); store != "" {
+		if data, err := os.ReadFile(store); err == nil && len(data) > 0 && len(data) < 4<<20 {
+			values["store"] = base64.StdEncoding.EncodeToString(data)
+		}
+	}
+	if len(values) == 0 {
 		return nil
 	}
-	defer C.free(unsafe.Pointer(cpath))
-	return map[string]string{"path": C.GoString(cpath)}
+	return values
 }
 
 func restoreWallpaper(values map[string]string) error {
+	if raw := values["store"]; raw != "" {
+		if data, err := base64.StdEncoding.DecodeString(raw); err == nil {
+			if store := wallpaperStorePath(); store != "" {
+				if err := WriteFileAtomic(store, data); err == nil {
+					// The agent reads the store again when it starts; launchd starts it at once.
+					_ = exec.Command("/usr/bin/killall", "WallpaperAgent").Run()
+					time.Sleep(1500 * time.Millisecond)
+					return nil
+				}
+			}
+		}
+	}
 	if values["path"] == "" {
 		return nil
 	}
 	return setWallpaper(values["path"])
+}
+
+func wallpaperPath() string {
+	cpath := C.gsDesktopImage()
+	if cpath == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(cpath))
+	return C.GoString(cpath)
 }

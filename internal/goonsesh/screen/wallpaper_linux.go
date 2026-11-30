@@ -199,3 +199,22 @@ func restoreWallpaper(values map[string]string) error {
 	}
 	return nil
 }
+
+// wallpaperPath is the picture the desktop shows now, as a path ("" when it cannot be read).
+func wallpaperPath() string {
+	values := currentWallpaper()
+	for _, key := range []string{"picture-uri", "picture-filename"} {
+		if v := values[key]; v != "" {
+			if u, err := url.Parse(v); err == nil && u.Scheme == "file" {
+				return u.Path
+			}
+			return v
+		}
+	}
+	for key, v := range values {
+		if strings.HasPrefix(key, "/backdrop/") {
+			return v
+		}
+	}
+	return ""
+}

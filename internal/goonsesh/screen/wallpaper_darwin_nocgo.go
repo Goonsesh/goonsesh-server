@@ -11,3 +11,5 @@ func setWallpaper(string) error { return ErrUnsupported }
 func currentWallpaper() map[string]string { return nil }
 
 func restoreWallpaper(map[string]string) error { return ErrUnsupported }
+
+func wallpaperPath() string { return "" }

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -145,6 +146,30 @@ func CurrentWallpaper() *Saved {
 		return nil
 	}
 	return &Saved{Values: values}
+}
+
+// ShowsOneFrom says whether the background now is a picture from dir: this app's. Where it cannot be
+// read, it says yes (put back as before).
+func ShowsOneFrom(dir string) bool {
+	if wallpaperSupport() != "" {
+		return false
+	}
+	current := wallpaperPath()
+	if current == "" {
+		return true
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(current)); err == nil {
+		current = filepath.Join(resolved, filepath.Base(current))
+	}
+	rel, err := filepath.Rel(abs, current)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // RestoreWallpaper puts a saved background back.

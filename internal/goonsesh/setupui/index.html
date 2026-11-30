@@ -43,6 +43,12 @@
         <h1>Your library</h1>
         <p class="signed-in" id="signed-in"></p>
 
+        <div id="other-offer" hidden>
+          <p class="text"><strong>Use the library of another computer?</strong></p>
+          <p class="text dim">This computer then keeps no library of its own and shows that computer's photos on its screen.</p>
+          <div class="set-buttons" id="other-libraries"></div>
+        </div>
+
         <div id="library-choice" hidden>
           <p class="text"><strong>Do you already use Stash?</strong></p>
           <p class="text dim">Goonsesh Server is built on Stash. If you have a Stash library, it can take that library over as it is, so nothing has to be scanned or tagged again.</p>
@@ -124,15 +130,18 @@
         </div>
 
         <h2>Library</h2>
-        <ul class="rows rows--pairs">
+        <p class="text" id="home-library-of" hidden></p>
+        <ul class="rows rows--pairs" id="home-library-facts">
           <li><span>Videos</span><b id="home-videos"></b></li>
           <li><span>Folders</span><b id="home-folders"></b></li>
           <li><span>Last scan<small id="home-next"></small></span><b id="home-last"></b></li>
         </ul>
 
-        <h2>Right now</h2>
-        <p class="text" id="home-job"></p>
-        <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
+        <div id="home-now">
+          <h2>Right now</h2>
+          <p class="text" id="home-job"></p>
+          <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
+        </div>
 
         <div id="home-hashes" hidden>
           <h2>Recognising your videos</h2>
@@ -164,9 +173,16 @@
         <h2>This computer</h2>
         <ul class="rows">
           <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
-          <li><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
-          <li><span>Recognise my videos<small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Recognise my videos"></li>
+          <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
+          <li id="set-hashes-row"><span>Recognise my videos<small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Recognise my videos"></li>
         </ul>
+
+        <div id="set-screen" hidden>
+          <h2>Screen</h2>
+          <ul class="rows">
+            <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="btn btn--secondary btn--small" id="scr-open">Choose on goonsesh</button></li>
+          </ul>
+        </div>
 
         <h2>Version</h2>
         <ul class="rows">

@@ -36,6 +36,8 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"fingerprintsPaused": goonseshFingerprints.isPaused(),
 		"fingerprints":       goonseshFingerprints.counts(scenes),
 		"canSelfUpdate":      goonsesh.CanSelfUpdate(),
+		// Set up to use another computer's library: that computer's name (goonsesh_screen.go).
+		"libraryOf": goonseshScreenLibraryOf(),
 	}
 	if enabled, ok := goonsesh.StartsAtLogin(); ok {
 		out["startAtLogin"] = enabled

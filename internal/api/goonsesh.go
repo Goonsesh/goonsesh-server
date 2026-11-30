@@ -170,10 +170,14 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		r.Get(goonseshPrefix+"/api/names", goonseshNames(repo))
 		// Photos on the computer's screen (goonsesh_screen.go): its settings, and for another of the
 		// member's computers, this library's photos made to its screen.
+		// Changing them only on this computer's own address, never through the relay: what the screen
+		// at home shows is not switched from somewhere else.
 		r.Get(goonseshPrefix+"/api/screen", goonseshScreenGet)
-		r.Post(goonseshPrefix+"/api/screen", goonseshScreenPost)
-		r.Post(goonseshPrefix+"/api/screen/next", goonseshScreenNext)
-		r.Post(goonseshPrefix+"/api/screen/saver/settings", goonseshScreenOpenSaverSettings)
+		if own {
+			r.Post(goonseshPrefix+"/api/screen", goonseshScreenPost)
+			r.Post(goonseshPrefix+"/api/screen/next", goonseshScreenNext)
+			r.Post(goonseshPrefix+"/api/screen/saver/settings", goonseshScreenOpenSaverSettings)
+		}
 		r.Get(goonseshPrefix+"/api/screen/names", goonseshScreenNames(repo))
 		r.Get(goonseshPrefix+"/api/screen/photo", goonseshScreenPhoto(repo))
 		r.Get(goonseshPrefix+"/api/screen/count", goonseshScreenCount(repo))

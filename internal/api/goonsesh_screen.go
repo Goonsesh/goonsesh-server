@@ -332,13 +332,18 @@ var goonseshPeerAddress = struct {
 
 // goonseshPeerGet asks another computer of the member, trying the address that answered last first.
 func goonseshPeerGet(ctx context.Context, peer goonsesh.Peer, path string) ([]byte, int, error) {
+	data, status, _, err := goonseshPeerGetFull(ctx, peer, path)
+	return data, status, err
+}
+
+func goonseshPeerGetFull(ctx context.Context, peer goonsesh.Peer, path string) ([]byte, int, http.Header, error) {
 	goonseshPeerAddress.Lock()
 	good := goonseshPeerAddress.good[peer.ServerID]
 	goonseshPeerAddress.Unlock()
 	urls := append([]string{}, peer.URLs...)
 	sort.SliceStable(urls, func(i, j int) bool { return urls[i] == good && urls[j] != good })
 	if len(urls) == 0 {
-		return nil, 0, errors.New("its address is not known yet")
+		return nil, 0, nil, errors.New("its address is not known yet")
 	}
 	var lastErr error
 	for _, base := range urls {
@@ -367,9 +372,9 @@ func goonseshPeerGet(ctx context.Context, peer goonsesh.Peer, path string) ([]by
 		goonseshPeerAddress.Lock()
 		goonseshPeerAddress.good[peer.ServerID] = base
 		goonseshPeerAddress.Unlock()
-		return data, resp.StatusCode, nil
+		return data, resp.StatusCode, resp.Header, nil
 	}
-	return nil, 0, lastErr
+	return nil, 0, nil, lastErr
 }
 
 // ---- the runner ----
@@ -401,6 +406,7 @@ type goonseshScreenRunner struct {
 	saverSetUp    string // the settings the saver was installed with ("" not yet)
 	saverErr      string
 	saverSwapAt   time.Time
+	saverAllIn    bool // fewer photos match than the folder holds, and all of them are in it
 	peersUntil    time.Time // the settings were looked at: the other computers are wanted a while
 }
 
@@ -542,29 +548,45 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 
 // nextPhoto is the next photo for the settings, from this library or the chosen computer's.
 func (s *goonseshScreenRunner) nextPhoto(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, error) {
+	data, _, err := s.nextPhotoWithID(ctx, settings, size)
+	return data, err
+}
+
+// nextPhotoWithID is nextPhoto with the photo's id in its library ("" where it is not known).
+func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, string, error) {
 	q := settings.Photos.query()
 	if settings.Source == "" {
-		data, _, err := goonseshPickScreenPhoto(ctx, s.mgr.Repository, q, size)
-		return data, err
+		data, id, err := goonseshPickScreenPhoto(ctx, s.mgr.Repository, q, size)
+		return data, strconv.Itoa(id), err
 	}
 	peer, ok := s.agent.Peer(settings.Source)
 	if !ok {
 		s.agent.BeatNow()
-		return nil, errors.New("waiting for the other computer")
+		return nil, "", errors.New("waiting for the other computer")
+	}
+	if !peer.Online {
+		// Off: no address answers now; try again once goonsesh sees it back.
+		return nil, "", fmt.Errorf("%s is off", goonseshPeerName(peer))
 	}
 	q.Set("w", strconv.Itoa(size.Width))
 	q.Set("h", strconv.Itoa(size.Height))
-	data, status, err := goonseshPeerGet(ctx, peer, goonseshPrefix+"/api/screen/photo?"+q.Encode())
+	data, status, header, err := goonseshPeerGetFull(ctx, peer, goonseshPrefix+"/api/screen/photo?"+q.Encode())
 	if err != nil {
-		return nil, fmt.Errorf("%s did not answer", goonseshPeerName(peer))
+		return nil, "", fmt.Errorf("%s did not answer", goonseshPeerName(peer))
 	}
 	if status == http.StatusNoContent {
-		return nil, errGoonseshNoPhotos
+		return nil, "", errGoonseshNoPhotos
 	}
 	if status != http.StatusOK || len(data) == 0 {
-		return nil, fmt.Errorf("%s answered %d", goonseshPeerName(peer), status)
+		return nil, "", fmt.Errorf("%s answered %d", goonseshPeerName(peer), status)
 	}
-	return data, nil
+	id := ""
+	if header != nil {
+		if n, err := strconv.Atoi(header.Get("X-Goonsesh-Photo")); err == nil && n > 0 {
+			id = strconv.Itoa(n)
+		}
+	}
+	return data, id, nil
 }
 
 func goonseshPeerName(peer goonsesh.Peer) string {
@@ -652,8 +674,12 @@ func (s *goonseshScreenRunner) putBackWallpaper() {
 	if len(screen.Screens()) == 0 {
 		return // not now: no screen (yet); the next start with one does it
 	}
-	if err := screen.RestoreWallpaper(original); err != nil {
-		logger.Warnf("[goonsesh] screen: could not put the background back: %v", err)
+	// Only while one of this app's photos is still the background: a member who chose another
+	// background meanwhile keeps it.
+	if screen.ShowsOneFrom(s.wallpaperDir()) {
+		if err := screen.RestoreWallpaper(original); err != nil {
+			logger.Warnf("[goonsesh] screen: could not put the background back: %v", err)
+		}
 	}
 	s.mu.Lock()
 	s.state.WallpaperOurs, s.state.Original = false, nil
@@ -692,16 +718,24 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 	photos := goonseshSaverPhotoNames(dir)
 	s.mu.Lock()
 	swapDue := time.Since(s.saverSwapAt) >= goonseshSaverSwapEvery
+	allIn := s.saverAllIn
 	s.mu.Unlock()
 	add := 0
 	switch {
-	case len(photos) < goonseshSaverPhotos:
+	case len(photos) < goonseshSaverPhotos && !allIn:
 		add = min(goonseshSaverPhotos-len(photos), goonseshScreenFillBatch)
 	case swapDue:
 		add = 1
+		s.mu.Lock()
+		s.saverSwapAt = time.Now()
+		s.mu.Unlock()
+	}
+	have := map[string]bool{}
+	for _, name := range photos {
+		have[goonseshSaverPhotoID(name)] = true
 	}
 	for i := 0; i < add; i++ {
-		data, err := s.nextPhoto(ctx, settings, size)
+		data, id, err := s.nextPhotoWithID(ctx, settings, size)
 		if err != nil {
 			s.mu.Lock()
 			if errors.Is(err, errGoonseshNoPhotos) {
@@ -712,7 +746,22 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 			s.mu.Unlock()
 			return
 		}
-		name := fmt.Sprintf("photo-%d-%04d.jpg", time.Now().UnixMilli(), rand.IntN(10000))
+		if id != "" && have[id] {
+			// Every matching photo is in the folder already (fewer match than it holds): look again
+			// at the next swap, in case more match by then.
+			s.mu.Lock()
+			s.saverAllIn = true
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Lock()
+		s.saverAllIn = false
+		s.mu.Unlock()
+		have[id] = id != ""
+		if id == "" {
+			id = fmt.Sprintf("x%04d", rand.IntN(10000))
+		}
+		name := fmt.Sprintf("photo-%d-%s.jpg", time.Now().UnixMilli(), id)
 		if err := screen.WriteFileAtomic(filepath.Join(dir, name), data); err != nil {
 			s.mu.Lock()
 			s.saverErr = err.Error()
@@ -724,11 +773,17 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 		goonseshKeepNewest(dir, "photo-", goonseshSaverPhotos)
 		s.mu.Lock()
 		s.saverErr = ""
-		if len(photos) >= goonseshSaverPhotos {
-			s.saverSwapAt = time.Now()
-		}
 		s.mu.Unlock()
 	}
+}
+
+// goonseshSaverPhotoID is the library's photo id in a folder name (photo-<time>-<id>.jpg).
+func goonseshSaverPhotoID(name string) string {
+	name = strings.TrimSuffix(name, ".jpg")
+	if i := strings.LastIndex(name, "-"); i >= 0 {
+		return name[i+1:]
+	}
+	return ""
 }
 
 func goonseshSaverPhotoNames(dir string) []string {
@@ -831,14 +886,43 @@ func (s *goonseshScreenRunner) view(ctx context.Context) map[string]any {
 	}
 	out["sources"] = sources
 
-	countCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// The count may ask the other computer: briefly, and an answer without it is calm, not an error
+	// (it is off; its photos come back when it is on).
+	if settings.Source != "" {
+		peer, known := s.agent.Peer(settings.Source)
+		out["sourceName"] = goonseshPeerName(peer)
+		if !known || !peer.Online {
+			out["sourceAway"] = true
+			return out
+		}
+	}
+	countCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if count, err := s.countPhotos(countCtx, settings); err == nil {
 		out["count"] = count
+	} else if settings.Source != "" {
+		out["sourceAway"] = true
 	} else {
 		out["countError"] = err.Error()
 	}
 	return out
+}
+
+// goonseshScreenLibraryOf names the computer whose library this one uses, when it keeps none of its
+// own (the window's home screen says so instead of counting an empty library).
+func goonseshScreenLibraryOf() string {
+	if goonseshOwnLibrary() {
+		return ""
+	}
+	s := goonseshScreen
+	s.mu.Lock()
+	source, agent := s.settings.Source, s.agent
+	s.mu.Unlock()
+	if source == "" || agent == nil {
+		return ""
+	}
+	peer, _ := agent.Peer(source)
+	return goonseshPeerName(peer)
 }
 
 func (s *goonseshScreenRunner) countPhotos(ctx context.Context, settings goonseshScreenSettings) (int, error) {
@@ -919,6 +1003,7 @@ func (s *goonseshScreenRunner) apply(in goonseshScreenInput) error {
 	if photosChanged {
 		// Other photos: the screen saver's folder starts again with them.
 		_ = os.RemoveAll(screen.SaverPhotosDir(s.saverDir))
+		s.saverAllIn = false
 	}
 	go s.kick()
 	return nil
@@ -987,7 +1072,9 @@ func goonseshScreenNames(repo models.Repository) http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		q.Del("source")
+		// Names with albums only, most albums first: a name without photos chooses nothing.
 		q.Set("of", "albums")
+		q.Set("counts", "1")
 		if source == "" {
 			r2 := r.Clone(r.Context())
 			r2.URL.RawQuery = q.Encode()

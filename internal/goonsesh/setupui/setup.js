@@ -23,6 +23,8 @@
   let view = "home";        // after setup: "home" | "settings"
   let checked = null;       // what the last look for a newer version found: { update, reached, installing }
   let checking = false;
+  let screenState = null;   // the Screen settings (GET screen): fetched when the settings open
+  let screenLoading = false;
 
   async function api(path, body) {
     const init = body === undefined
@@ -113,6 +115,10 @@
     if (!mode && stash) mode = "stash";
     const locating = !$("browser").hidden;
 
+    // Another computer of the member keeps a library: this one may use it instead of its own.
+    const others = state.otherLibraries || [];
+    $("other-offer").hidden = others.length === 0 || mode === "fresh" || locating;
+    renderOtherLibraries(others);
     $("library-choice").hidden = mode !== "" || locating;
     $("choice-actions").hidden = mode !== "" || locating;
     $("stash-offer").hidden = mode !== "stash";
@@ -132,6 +138,21 @@
     }
     renderFolders();
     show("library");
+  }
+
+  function renderOtherLibraries(others) {
+    const box = $("other-libraries");
+    const key = others.map((o) => `${o.id}:${o.name}`).join("|");
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren(...others.map((other) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn--secondary btn--small";
+      button.textContent = `Use ${other.name}'s library`;
+      button.addEventListener("click", () => finish({ mode: "other", libraryOf: other.id }));
+      return button;
+    }));
   }
 
   // A Stash folder that is not on this computer under its name (Stash in a container, a drive that
@@ -243,6 +264,14 @@
       $("home-install").textContent = home.canSelfUpdate ? "Install" : "How to update";
     }
 
+    // Set up to use another computer's library: nothing to count or scan here.
+    const libraryOf = home.libraryOf || "";
+    $("home-library-of").hidden = !libraryOf;
+    $("home-library-facts").hidden = !!libraryOf;
+    if (libraryOf) text("home-library-of", `This computer uses the library of ${libraryOf} and shows its photos on the screen.`);
+    $("manage").hidden = !!libraryOf;
+    $("scan-now").hidden = !!libraryOf;
+
     text("home-videos", (state.sceneCount || 0).toLocaleString());
     text("home-folders", (home.folders || 0).toLocaleString());
     text("home-last", home.lastScanAt ? relative(home.lastScanAt) : "Not yet");
@@ -257,7 +286,8 @@
 
     // Hashing for goonsesh: only said while goonsesh asks for it.
     const hashes = home.fingerprints;
-    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes;
+    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes || !!libraryOf;
+    $("home-now").hidden = !!libraryOf;
     if (hashes) {
       const done = hashes.total > 0 && hashes.done >= hashes.total;
       text("home-hashes-text", home.fingerprintsPaused
@@ -279,6 +309,9 @@
     $("set-login-row").hidden = home.startAtLogin === undefined;
     $("set-login").checked = !!home.startAtLogin;
     $("set-scan").checked = !!home.autoScan;
+    // A computer that uses another one's library scans and hashes nothing.
+    $("set-scan-row").hidden = !!home.libraryOf;
+    $("set-hashes-row").hidden = !!home.libraryOf;
     text("set-scan-note", home.scanEveryMinutes > 0
       ? `Looks for new videos every ${home.scanEveryMinutes} minutes.`
       : "Looks for new videos by itself.");
@@ -291,6 +324,8 @@
       : home.fingerprintsPaused
         ? "Paused: this computer hashes and sends nothing. What goonsesh already has stays until you turn it off in My Library."
         : "This computer hashes your videos so goonsesh can find their clips and tags. Only the hashes are sent, never a video.");
+
+    renderScreen();
 
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
@@ -335,6 +370,34 @@
       if (box) box.checked = !box.checked;
     }
     await refresh();
+  }
+
+  // ---- Screen: library photos as background and in the screen saver ----
+  // Which photos, how often and from where is chosen on goonsesh.com's computer page, beside My
+  // Library's other filters; the window only says what is on and opens that page.
+
+  async function loadScreen() {
+    if (screenLoading) return;
+    screenLoading = true;
+    try {
+      screenState = await api("screen");
+    } catch (error) {
+      screenState = null;
+    }
+    screenLoading = false;
+    render();
+  }
+
+  function renderScreen() {
+    const sc = screenState;
+    const shown = !!(sc && sc.allowed && sc.screen && sc.support && (sc.support.wallpaper || sc.support.saver));
+    $("set-screen").hidden = !shown;
+    if (!shown) return;
+    const set = sc.settings || {};
+    const wallpaper = !!(set.wallpaper && sc.support.wallpaper);
+    const saver = !!(set.saver && sc.support.saver);
+    text("scr-note", wallpaper && saver ? "As background and in the screen saver."
+      : wallpaper ? "As background." : saver ? "In the screen saver." : "Off");
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -479,7 +542,11 @@
   });
   $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked }));
   $("open-library").addEventListener("click", () => openExternal("library"));
-  $("open-settings").addEventListener("click", () => { view = view === "settings" ? "home" : "settings"; render(); });
+  $("open-settings").addEventListener("click", () => {
+    view = view === "settings" ? "home" : "settings";
+    if (view === "settings") loadScreen();
+    render();
+  });
   $("close-settings").addEventListener("click", () => { view = "home"; render(); });
   $("scan-now").addEventListener("click", async () => {
     $("scan-now").disabled = true;
@@ -493,6 +560,7 @@
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
   $("set-hashes").addEventListener("change", (event) => saveSetting({ fingerprintsPaused: !event.target.checked }, event.target));
   $("manage").addEventListener("click", () => openExternal("manage"));
+  $("scr-open").addEventListener("click", () => openExternal("screen"));
 
   // ---- polling -----------------------------------------------------------
 

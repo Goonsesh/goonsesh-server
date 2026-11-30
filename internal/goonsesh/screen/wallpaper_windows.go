@@ -91,3 +91,7 @@ func restoreWallpaper(values map[string]string) error {
 	}
 	return systemParameters(spiSetDeskWallpaper, 0, unsafe.Pointer(p))
 }
+
+func wallpaperPath() string {
+	return currentWallpaper()["path"]
+}
