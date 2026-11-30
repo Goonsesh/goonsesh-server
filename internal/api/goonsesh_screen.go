@@ -62,9 +62,11 @@ type goonseshScreenSettings struct {
 	SaverEverySeconds     int  `json:"saverEverySeconds"`
 	// Windows only: after how many idle minutes the system starts it (macOS: System Settings).
 	SaverIdleMinutes int `json:"saverIdleMinutes"`
-	// "" this computer's library, or the server id of another of the member's computers.
-	Source string               `json:"source"`
-	Photos goonseshScreenPhotos `json:"photos"`
+	// "" this computer's library, or the server id of another of the member's computers, and that
+	// computer's name when it was chosen (said before goonsesh has listed it after a start).
+	Source     string               `json:"source"`
+	SourceName string               `json:"sourceName,omitempty"`
+	Photos     goonseshScreenPhotos `json:"photos"`
 }
 
 type goonseshScreenPhotos struct {
@@ -406,7 +408,7 @@ type goonseshScreenRunner struct {
 	saverSetUp    string // the settings the saver was installed with ("" not yet)
 	saverErr      string
 	saverSwapAt   time.Time
-	saverAllIn    bool // fewer photos match than the folder holds, and all of them are in it
+	saverAllIn    bool      // fewer photos match than the folder holds, and all of them are in it
 	peersUntil    time.Time // the settings were looked at: the other computers are wanted a while
 }
 
@@ -878,6 +880,10 @@ func (s *goonseshScreenRunner) view(ctx context.Context) map[string]any {
 	out["saver"].(map[string]any)["photos"] = len(goonseshSaverPhotoNames(screen.SaverPhotosDir(s.saverDir)))
 
 	own := goonseshOwnLibrary()
+	if !own && settings.Source != "" {
+		// For the computer's page: whose library this computer shows.
+		out["libraryOf"] = goonseshScreenLibraryOf()
+	}
 	sources := []goonseshScreenSource{{ID: "", Name: s.agent.ServerName(), Online: true, Library: own, This: true}}
 	for _, p := range s.agent.Peers() {
 		if p.Library {
@@ -891,6 +897,9 @@ func (s *goonseshScreenRunner) view(ctx context.Context) map[string]any {
 	if settings.Source != "" {
 		peer, known := s.agent.Peer(settings.Source)
 		out["sourceName"] = goonseshPeerName(peer)
+		if !known {
+			out["sourceName"] = goonseshScreenSourceName()
+		}
 		if !known || !peer.Online {
 			out["sourceAway"] = true
 			return out
@@ -921,8 +930,22 @@ func goonseshScreenLibraryOf() string {
 	if source == "" || agent == nil {
 		return ""
 	}
-	peer, _ := agent.Peer(source)
-	return goonseshPeerName(peer)
+	if peer, ok := agent.Peer(source); ok {
+		return goonseshPeerName(peer)
+	}
+	return goonseshScreenSourceName()
+}
+
+// goonseshScreenSourceName is the chosen computer's name as kept with the settings.
+func goonseshScreenSourceName() string {
+	s := goonseshScreen
+	s.mu.Lock()
+	name := s.settings.SourceName
+	s.mu.Unlock()
+	if name == "" {
+		return "the other computer"
+	}
+	return name
 }
 
 func (s *goonseshScreenRunner) countPhotos(ctx context.Context, settings goonseshScreenSettings) (int, error) {
@@ -978,11 +1001,13 @@ func (s *goonseshScreenRunner) apply(in goonseshScreenInput) error {
 		next.SaverIdleMinutes = *in.SaverIdleMinutes
 	}
 	if in.Source != nil {
-		next.Source = *in.Source
+		next.Source, next.SourceName = *in.Source, ""
 		if next.Source != "" {
-			if _, ok := s.agent.Peer(next.Source); !ok {
+			peer, ok := s.agent.Peer(next.Source)
+			if !ok {
 				return errors.New("That computer isn't connected to your account.")
 			}
+			next.SourceName = peer.Name
 		}
 	}
 	if in.Photos != nil {
