@@ -63,6 +63,11 @@ echo "== building the app (windows/amd64, $VERSION)"
 go build -tags "$GOONSESH_TAGS" -trimpath -ldflags "$(goonsesh_ldflags) -H windowsgui" \
   -o "$STAGE/Goonsesh Server.exe" ./cmd/goonsesh
 
+echo "== building the screen saver"
+# Pure Go, no cgo. The app copies it to %APPDATA%\Goonsesh Server\screensaver\Goonsesh.scr.
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" \
+  -o "$STAGE/goonsesh-saver.exe" ./cmd/goonsesh-saver
+
 cp "$FFMPEG_DIR/ffmpeg.exe" "$FFMPEG_DIR/ffprobe.exe" "$STAGE/"
 cp "$RES/app.ico" "$OUT/app.ico"
 # (Go's module cache is read-only; the copy must not be.)
