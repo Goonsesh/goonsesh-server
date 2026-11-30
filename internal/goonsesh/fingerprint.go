@@ -55,6 +55,12 @@ const (
 
 var fpUploadMagic = []byte("GSFP")
 
+// IsFingerprintUpload says whether `raw` is an upload this package wrote (a kept file that was cut
+// short or is something else is hashed again, not sent).
+func IsFingerprintUpload(raw []byte) bool {
+	return len(raw) > len(fpUploadMagic) && bytes.HasPrefix(raw, fpUploadMagic)
+}
+
 // FingerprintFrame is one sampled frame's hashes.
 type FingerprintFrame struct {
 	Time        float32

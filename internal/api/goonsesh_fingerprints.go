@@ -38,6 +38,11 @@ import (
 // restart sends nothing twice. Switched off, goonsesh deletes what it had: the record is dropped too,
 // and switched on again everything goes once more. A new file under a video (its oshash changed) is
 // sent again; goonsesh replaces the old hashes.
+//
+// The hashes themselves are kept too, in goonsesh-fingerprints/ beside the settings, one small file
+// per video file (named by its file key, so a renamed or re-imported video finds its own). Hashing a
+// library takes days; sending it takes minutes. So a computer that is connected again, or whose
+// switch is turned back on, sends what it kept instead of reading every video once more.
 
 const (
 	goonseshLinksFile     = "goonsesh-links.json"
@@ -52,6 +57,7 @@ const (
 	goonseshMetaTags          = 40
 
 	goonseshFingerprintsFile  = "goonsesh-fingerprints.json"
+	goonseshFingerprintsKept  = "goonsesh-fingerprints"
 	goonseshFingerprintsEvery = 5 * time.Minute
 	// A video ffmpeg cannot read is tried again after this, not at every round.
 	goonseshFingerprintRetry = 24 * time.Hour
@@ -246,7 +252,13 @@ func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goon
 		return false
 	}
 	started := time.Now()
-	upload, frames, err := goonsesh.FingerprintVideoOn(ctx, ffmpeg, job.path, job.duration, softwareOnly, job.keyframes)
+	upload, kept := f.keptHashes(job), true
+	frames := 0
+	var err error
+	if upload == nil {
+		kept = false
+		upload, frames, err = goonsesh.FingerprintVideoOn(ctx, ffmpeg, job.path, job.duration, softwareOnly, job.keyframes)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return false
@@ -259,6 +271,9 @@ func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goon
 		f.mu.Unlock()
 		return true
 	}
+	if !kept {
+		f.keepHashes(job, upload) // before it is sent: a send that fails costs no second reading
+	}
 	status, err := f.agent.SendFingerprint(ctx, job.sceneID, job.key, upload)
 	if err != nil {
 		logger.Warnf("[goonsesh] footage fingerprint of scene %d not sent, next round: %v", job.sceneID, err)
@@ -269,6 +284,9 @@ func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goon
 		lane := "any decoder"
 		if softwareOnly {
 			lane = "processor"
+		}
+		if kept {
+			lane = "hashed before, only sent"
 		}
 		logger.Debugf("[goonsesh] footage fingerprint of scene %d: %s (%d frames, %s, %s)", job.sceneID, status, frames,
 			time.Since(started).Round(time.Second), lane)
@@ -283,6 +301,52 @@ func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goon
 		f.mu.Unlock()
 		return false
 	}
+}
+
+// keptPath: where a job's hashes are kept. The file key is hex (an oshash or MD5); anything else
+// has no place and is simply hashed again.
+func (f *goonseshFingerprinter) keptPath(job goonseshFingerprintJob) string {
+	if f.path == "" || job.key == "" {
+		return ""
+	}
+	for _, c := range job.key {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return ""
+		}
+	}
+	name := job.key + ".ticks"
+	if job.keyframes {
+		name = job.key + ".keyframes"
+	}
+	return filepath.Join(filepath.Dir(f.path), goonseshFingerprintsKept, name)
+}
+
+// keptHashes: the upload this computer made of the job's file before, nil when it has none.
+func (f *goonseshFingerprinter) keptHashes(job goonseshFingerprintJob) []byte {
+	path := f.keptPath(job)
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !goonsesh.IsFingerprintUpload(raw) {
+		return nil
+	}
+	return raw
+}
+
+// keepHashes keeps a job's upload for the next time goonsesh asks for it.
+func (f *goonseshFingerprinter) keepHashes(job goonseshFingerprintJob, upload []byte) {
+	path := f.keptPath(job)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(path+".tmp", upload, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(path+".tmp", path)
 }
 
 // due: the videos with a file whose fingerprint goonsesh does not have, oldest first.
@@ -337,7 +401,8 @@ func (f *goonseshFingerprinter) due(ctx context.Context) ([]goonseshFingerprintJ
 	return jobs, err
 }
 
-// forgetLocked drops the record of what was sent: goonsesh no longer has it (f.mu held).
+// forgetLocked drops the record of what was sent: goonsesh no longer has it (f.mu held). The hashes
+// this computer kept stay (keptHashes): they are what makes sending them again quick.
 func (f *goonseshFingerprinter) forgetLocked() {
 	if len(f.links) > 0 {
 		f.links = map[int]string{}
