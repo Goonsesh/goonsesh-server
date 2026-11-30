@@ -84,6 +84,12 @@ else
   echo "!! FFMPEG_DIR not set — this build has no ffmpeg inside (fine for testing, not for release)"
 fi
 
+echo "== screen saver"
+scripts/goonsesh/macos-saver/build.sh "$APP/Contents/Resources" "$VERSION"
+# Signed on its own: the app's --deep below does not reach a bundle in Resources, and the server
+# copies the saver out of the app (to ~/Library/Screen Savers), so it needs its own signature.
+codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$APP/Contents/Resources/Goonsesh.saver"
+
 echo "== signing (${SIGN_IDENTITY:-ad-hoc})"
 codesign --force --deep --options runtime --sign "${SIGN_IDENTITY:--}" "$APP"
 

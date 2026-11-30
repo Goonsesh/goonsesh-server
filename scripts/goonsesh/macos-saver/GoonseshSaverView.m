@@ -1,0 +1,428 @@
+// The Goonsesh screen saver (Goonsesh.saver): shows the photos Goonsesh Server keeps ready, full
+// screen, one after another.
+//
+// The server does all the choosing and sizing. It keeps a folder (see GSSaverFolder) with
+//   photos/*.jpg     ready-made JPEGs, written as a temp file and renamed; a few are replaced every
+//                    few minutes while the saver runs
+//   settings.json    {"everySeconds": 60, "version": 1}
+// and this only shows what is in it: shuffled, one photo every everySeconds, covering the screen,
+// crossfading. Nothing there: black, with one grey line.
+//
+// Built by build.sh with plain clang (ARC, no Xcode project). Every screen (and the small preview
+// in System Settings) gets its own view instance; they pick their photos independently.
+
+#import <ScreenSaver/ScreenSaver.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ImageIO/ImageIO.h>
+#include <math.h>
+#include <pwd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+// Member-facing. House rule: no dashes of any kind in it.
+static NSString *const GSEmptyText = @"No photos yet. Open Goonsesh Server to choose them.";
+
+static const NSTimeInterval GSDefaultEvery = 60;      // settings.json missing or unreadable
+static const NSTimeInterval GSMinEvery = 5;
+static const NSTimeInterval GSMaxEvery = 3600;
+static const NSTimeInterval GSFadeSeconds = 1.0;
+static const NSTimeInterval GSFrameSeconds = 0.25;    // how often animateOneFrame looks at the clock
+static const NSTimeInterval GSEmptyRetrySeconds = 3;  // an empty folder is looked at again this often
+static const int GSLoadAttempts = 5;                  // vanished or undecodable files skipped in a row
+
+#pragma mark - The folder
+
+// The folder Goonsesh Server writes. The saver runs inside Apple's sandboxed
+// legacyScreenSaver.appex, whose NSHomeDirectory() is its own container, so the REAL home comes from
+// the user database. The host is entitled to read any absolute path, so reading it works.
+// GOONSESH_SAVER_DIR replaces the folder (tests only).
+static NSString *GSSaverFolder(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  const char *override = getenv("GOONSESH_SAVER_DIR");
+  if (override && *override) {
+    return [fm stringWithFileSystemRepresentation:override length:strlen(override)];
+  }
+  NSString *home = nil;
+  struct passwd *pw = getpwuid(getuid());
+  if (pw && pw->pw_dir && *pw->pw_dir) {
+    home = [fm stringWithFileSystemRepresentation:pw->pw_dir length:strlen(pw->pw_dir)];
+  }
+  if (!home) home = NSHomeDirectory();
+  return [home stringByAppendingPathComponent:@"Library/Application Support/Goonsesh Server/screensaver"];
+}
+
+static NSArray *GSShuffled(NSArray *items) {
+  NSMutableArray *out = [items mutableCopy];
+  for (NSUInteger i = out.count; i > 1; i--) {
+    [out exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+  }
+  return out;
+}
+
+// Decodes a photo, off the main thread, at no more than the size the view needs to be covered
+// (the server sizes them for the main screen; the small preview needs far fewer pixels). The
+// result is fully decoded, so putting it on screen costs nothing. NULL when the file is gone or
+// is not an image.
+static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) CF_RETURNS_RETAINED;
+static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
+  NSURL *url = [NSURL fileURLWithPath:path isDirectory:NO];
+  NSDictionary *sourceOptions = @{(id)kCGImageSourceShouldCache : @NO};
+  CGImageSourceRef source =
+      CGImageSourceCreateWithURL((__bridge CFURLRef)url, (__bridge CFDictionaryRef)sourceOptions);
+  if (!source) return NULL;
+  CGImageRef image = NULL;
+  if (CGImageSourceGetCount(source) > 0) {
+    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    double w = [props[(id)kCGImagePropertyPixelWidth] doubleValue];
+    double h = [props[(id)kCGImagePropertyPixelHeight] doubleValue];
+    int orientation = [props[(id)kCGImagePropertyOrientation] intValue];
+    if (orientation >= 5 && orientation <= 8) {  // stored turned by 90 degrees
+      double t = w;
+      w = h;
+      h = t;
+    }
+    if (w > 0 && h > 0) {
+      double longest = MAX(w, h);
+      // cover: the image is scaled until BOTH sides reach the view's
+      double needed = ceil(longest * MAX(viewPixels.width / w, viewPixels.height / h));
+      double maxPixels = (needed >= 1 && needed < longest) ? needed : longest;
+      NSDictionary *options = @{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize : @(maxPixels),
+        (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+        (id)kCGImageSourceShouldCacheImmediately : @YES,
+      };
+      image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    }
+  }
+  CFRelease(source);
+  return image;
+}
+
+#pragma mark - The deck
+
+// Which photo comes next: a shuffled round through everything in photos/, re-listed at every
+// change. Files that vanished leave the round; files that arrived join it at a random place; when
+// every photo has been shown once, a new shuffled round starts (never with the photo on screen).
+// Used on one serial queue only.
+@interface GoonseshSaverDeck : NSObject
+- (instancetype)initWithFolder:(NSString *)folder;
+@property(nonatomic, readonly) NSString *folder;
+- (NSArray<NSString *> *)photoPaths;
+- (NSString *)nextPathAvoiding:(NSString *)current;  // nil: nothing to show
++ (NSTimeInterval)everySecondsInFolder:(NSString *)folder;
+@end
+
+@implementation GoonseshSaverDeck {
+  NSMutableArray<NSString *> *_queue;  // still to come in this round
+  NSMutableSet<NSString *> *_shown;    // already came in this round
+}
+
+- (instancetype)initWithFolder:(NSString *)folder {
+  if ((self = [super init])) {
+    _folder = [folder copy];
+    _queue = [NSMutableArray array];
+    _shown = [NSMutableSet set];
+  }
+  return self;
+}
+
+// settings.json's everySeconds, clamped to 5...3600; 60 when it is missing or unreadable.
++ (NSTimeInterval)everySecondsInFolder:(NSString *)folder {
+  NSData *data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"settings.json"]];
+  if (!data) return GSDefaultEvery;
+  id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  if (![json isKindOfClass:NSDictionary.class]) return GSDefaultEvery;
+  id every = ((NSDictionary *)json)[@"everySeconds"];
+  if (![every isKindOfClass:NSNumber.class]) return GSDefaultEvery;
+  double seconds = [every doubleValue];
+  if (!isfinite(seconds)) return GSDefaultEvery;
+  return MIN(GSMaxEvery, MAX(GSMinEvery, seconds));
+}
+
+- (NSArray<NSString *> *)photoPaths {
+  NSString *dir = [_folder stringByAppendingPathComponent:@"photos"];
+  NSArray<NSURL *> *urls = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:[NSURL fileURLWithPath:dir isDirectory:YES]
+      includingPropertiesForKeys:@[ NSURLIsRegularFileKey ]
+                         options:0
+                           error:NULL];
+  NSMutableArray<NSString *> *paths = [NSMutableArray array];
+  for (NSURL *url in urls) {
+    NSString *name = url.lastPathComponent;
+    if ([name hasPrefix:@"."]) continue;  // the server's temp files (and Finder's)
+    NSString *ext = name.pathExtension.lowercaseString;
+    if (![ext isEqualToString:@"jpg"] && ![ext isEqualToString:@"jpeg"]) continue;
+    NSNumber *regular = nil;
+    [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL];
+    if (!regular.boolValue) continue;
+    [paths addObject:[dir stringByAppendingPathComponent:name]];
+  }
+  return paths;
+}
+
+- (NSString *)nextPathAvoiding:(NSString *)current {
+  NSArray<NSString *> *paths = [self photoPaths];
+  NSSet<NSString *> *present = [NSSet setWithArray:paths];
+  [_queue filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *path, NSDictionary *bindings) {
+            return [present containsObject:path];
+          }]];
+  [_shown intersectSet:present];
+  NSSet<NSString *> *queued = [NSSet setWithArray:_queue];
+  for (NSString *path in paths) {
+    if ([queued containsObject:path] || [_shown containsObject:path]) continue;
+    [_queue insertObject:path atIndex:arc4random_uniform((uint32_t)_queue.count + 1)];
+  }
+  if (_queue.count == 0) {
+    if (paths.count == 0) return nil;
+    [_shown removeAllObjects];
+    [_queue addObjectsFromArray:GSShuffled(paths)];
+    if (_queue.count > 1 && current && [_queue.firstObject isEqualToString:current]) {
+      [_queue exchangeObjectAtIndex:0 withObjectAtIndex:1 + arc4random_uniform((uint32_t)_queue.count - 1)];
+    }
+  }
+  NSString *next = _queue.firstObject;
+  [_queue removeObjectAtIndex:0];
+  [_shown addObject:next];
+  return next;
+}
+
+@end
+
+#pragma mark - The view
+
+@interface GoonseshSaverView : ScreenSaverView
+@end
+
+@implementation GoonseshSaverView {
+  NSString *_folder;
+  GoonseshSaverDeck *_deck;  // on _loader only
+  dispatch_queue_t _loader;  // lists the folder and decodes, off the main thread
+  NSView *_photoView;        // hosts the layer the photos are shown in
+  NSTextField *_message;     // "No photos yet..."
+  // Only two photos are ever held: the one on screen (the layer's contents) and the next one.
+  id _nextImage;  // CGImageRef, decoded
+  NSString *_nextPath;
+  NSString *_currentPath;
+  BOOL _loading;
+  BOOL _empty;           // the last look at the folder found nothing to show
+  BOOL _showingMessage;
+  NSUInteger _generation;    // loads started before the last stopAnimation are dropped
+  CFTimeInterval _changeAt;  // CACurrentMediaTime() when the photo on screen is due to change
+  CFTimeInterval _retryAt;   // when an empty folder is looked at again
+}
+
+- (instancetype)initWithFrame:(NSRect)frame isPreview:(BOOL)isPreview {
+  self = [super initWithFrame:frame isPreview:isPreview];
+  if (!self) return nil;
+  _folder = GSSaverFolder();
+  _deck = [[GoonseshSaverDeck alloc] initWithFolder:_folder];
+  _loader = dispatch_queue_create(
+      "com.goonsesh.saver.loader",
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+  [self setAnimationTimeInterval:GSFrameSeconds];
+  self.wantsLayer = YES;
+
+  CALayer *photo = [CALayer layer];
+  photo.backgroundColor = NSColor.blackColor.CGColor;
+  photo.contentsGravity = kCAGravityResizeAspectFill;  // cover: fill the view, centred, crop the rest
+  _photoView = [[NSView alloc] initWithFrame:self.bounds];
+  _photoView.layer = photo;  // a layer-hosting view: the layer is set BEFORE wantsLayer
+  _photoView.wantsLayer = YES;
+  _photoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [self addSubview:_photoView];
+  // The crop. Set last: AppKit resets masksToBounds while it adopts the layer (macOS 14 and later
+  // views do not clip by default).
+  photo.masksToBounds = YES;
+
+  _message = [NSTextField labelWithString:GSEmptyText];
+  _message.alignment = NSTextAlignmentCenter;
+  _message.textColor = [NSColor colorWithWhite:0.5 alpha:1];
+  _message.maximumNumberOfLines = 0;
+  _message.cell.wraps = YES;
+  _message.cell.scrollable = NO;
+  _message.cell.usesSingleLineMode = NO;
+  _message.hidden = YES;
+  [self addSubview:_message];
+  [self layoutMessage];
+
+  if (!isPreview) {
+    // macOS 14 and later: legacyScreenSaver (the process that hosts every third-party saver) no
+    // longer ends the saver when the screen saver stops. The views keep running and animating in
+    // the background, and the next start adds new instances next to the old ones, so they pile up
+    // and burn CPU and memory. The common workaround: listen for the system's "will stop" broadcast
+    // and end the process ourselves; macOS starts a fresh one the next time. Never in the preview:
+    // System Settings keeps its small preview running after a full screen run stops.
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self
+                                                      selector:@selector(screenSaverWillStop:)
+                                                          name:@"com.apple.screensaver.willstop"
+                                                        object:nil];
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)screenSaverWillStop:(NSNotification *)note {
+  [self stopAnimation];
+  if (@available(macOS 14.0, *)) {
+    exit(0);
+  }
+}
+
+- (BOOL)hasConfigureSheet {
+  return NO;
+}
+
+- (NSWindow *)configureSheet {
+  return nil;
+}
+
+- (BOOL)isOpaque {
+  return YES;
+}
+
+- (void)drawRect:(NSRect)rect {
+  [NSColor.blackColor setFill];
+  NSRectFill(rect);
+}
+
+- (void)setFrameSize:(NSSize)size {
+  [super setFrameSize:size];
+  [self layoutMessage];
+}
+
+// One small grey line, centred; it wraps in the small preview.
+- (void)layoutMessage {
+  NSRect bounds = self.bounds;
+  CGFloat fontSize = round(MIN(14, MAX(9, NSWidth(bounds) / 100)));
+  _message.font = [NSFont systemFontOfSize:fontSize];
+  CGFloat maxWidth = MAX(40, NSWidth(bounds) - 4 * fontSize);
+  NSSize fit = [_message.cell cellSizeForBounds:NSMakeRect(0, 0, maxWidth, CGFLOAT_MAX)];
+  fit.width = MIN(maxWidth, ceil(fit.width));
+  fit.height = ceil(fit.height);
+  _message.frame = NSIntegralRect(NSMakeRect(NSMidX(bounds) - fit.width / 2,
+                                             NSMidY(bounds) - fit.height / 2, fit.width, fit.height));
+}
+
+- (void)startAnimation {
+  [super startAnimation];
+  [self tick];
+}
+
+- (void)stopAnimation {
+  [super stopAnimation];
+  _generation++;
+  _loading = NO;
+}
+
+- (void)animateOneFrame {
+  [self tick];
+}
+
+// Runs every frame (GSFrameSeconds); does something only when the photo on screen is due to change.
+- (void)tick {
+  CFTimeInterval now = CACurrentMediaTime();
+  if (now < _changeAt) return;
+  if (_nextImage) {
+    // The folder is re-read at every change: a photo the server took away since it was prepared
+    // is not shown; the next one is prepared instead (and shown as soon as it is ready).
+    if (![NSFileManager.defaultManager fileExistsAtPath:_nextPath]) {
+      _nextImage = nil;
+      _nextPath = nil;
+      [self load];
+      return;
+    }
+    [self showImage:_nextImage path:_nextPath];
+    _nextImage = nil;
+    _nextPath = nil;
+    _changeAt = now + [GoonseshSaverDeck everySecondsInFolder:_folder];
+    [self load];  // the one after it, now, so it is ready in time
+    return;
+  }
+  if (_loading) return;  // still decoding; it goes on screen as soon as it is ready
+  if (_empty) {
+    [self showMessage];
+    if (now < _retryAt) return;
+  }
+  [self load];
+}
+
+- (CGSize)pixelSize {
+  CGFloat scale = self.window.backingScaleFactor;
+  if (scale <= 0) scale = NSScreen.mainScreen.backingScaleFactor;
+  if (scale <= 0) scale = 2;
+  return CGSizeMake(NSWidth(self.bounds) * scale, NSHeight(self.bounds) * scale);
+}
+
+// Picks the next photo and decodes it, off the main thread.
+- (void)load {
+  _loading = YES;
+  NSUInteger generation = _generation;
+  CGSize pixels = [self pixelSize];
+  NSString *avoid = _currentPath;
+  GoonseshSaverDeck *deck = _deck;
+  __weak GoonseshSaverView *weakSelf = self;
+  dispatch_async(_loader, ^{
+    NSString *path = nil;
+    id image = nil;
+    for (int attempt = 0; attempt < GSLoadAttempts && !image; attempt++) {
+      path = [deck nextPathAvoiding:avoid];
+      if (!path) break;
+      CGImageRef decoded = GSCreateImage(path, pixels);
+      if (decoded) image = CFBridgingRelease(decoded);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weakSelf loaded:image path:(image ? path : nil) generation:generation];
+    });
+  });
+}
+
+- (void)loaded:(id)image path:(NSString *)path generation:(NSUInteger)generation {
+  if (generation != _generation) return;
+  _loading = NO;
+  if (image) {
+    _empty = NO;
+    _nextImage = image;
+    _nextPath = path;
+  } else {
+    _empty = YES;
+    _retryAt = CACurrentMediaTime() + GSEmptyRetrySeconds;
+  }
+  if (self.isAnimating) [self tick];
+}
+
+- (void)crossfade:(void (^)(CALayer *layer))change {
+  CALayer *layer = _photoView.layer;
+  [CATransaction begin];
+  CATransition *fade = [CATransition animation];
+  fade.type = kCATransitionFade;
+  fade.duration = GSFadeSeconds;
+  [layer addAnimation:fade forKey:kCATransition];
+  change(layer);
+  [CATransaction commit];
+}
+
+- (void)showImage:(id)image path:(NSString *)path {
+  _currentPath = path;
+  _showingMessage = NO;
+  _message.hidden = YES;
+  [self crossfade:^(CALayer *layer) {
+    layer.contents = image;
+  }];
+}
+
+- (void)showMessage {
+  if (_showingMessage) return;
+  _showingMessage = YES;
+  _currentPath = nil;
+  [self crossfade:^(CALayer *layer) {
+    layer.contents = nil;
+  }];
+  _message.hidden = NO;
+}
+
+@end
