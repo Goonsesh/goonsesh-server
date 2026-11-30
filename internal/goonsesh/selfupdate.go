@@ -30,7 +30,10 @@ import (
 // lie anywhere. A package whose sum differs is thrown away. A version that could not be installed
 // is tried again with the next look at goonsesh.com's file (twice a day), not in a loop.
 //
-// Not on Linux (the package manager does it) and not for a development build (no version number).
+// Linux has no helper and needs no administrator (selfupdate_linux.go): the package is unpacked
+// into the server's own folder and this process becomes the program in it.
+//
+// Not for a development build (no version number).
 // GOONSESH_NO_SELF_UPDATE=1 leaves it to the member.
 
 const (
@@ -41,6 +44,10 @@ const (
 	selfUpdateInstalledFile = "goonsesh-update-installed"
 )
 
+// LinuxPackage is the Linux package this build came in: the .deb with the window ("linux"), or the
+// server alone ("linux-tar", set by that build).
+var LinuxPackage = "linux"
+
 // packageKey names this computer's package in goonsesh.com's file; "" where the app does not
 // install updates itself.
 func packageKey(goos, goarch string) string {
@@ -49,6 +56,8 @@ func packageKey(goos, goarch string) string {
 		return "macos-" + goarch
 	case goos == "windows" && goarch == "amd64":
 		return "windows"
+	case goos == "linux" && goarch == "amd64":
+		return LinuxPackage
 	}
 	return ""
 }
@@ -117,8 +126,11 @@ func WatchSelfUpdate(ctx context.Context, stop func()) {
 		return
 	}
 	tried := ""
-	for ctx.Err() == nil {
+	for first := true; ctx.Err() == nil; first = false {
 		sleep(ctx, selfUpdateCheckEvery)
+		if first && ctx.Err() == nil {
+			updateRuns() // it has run for a minute: the version it was updated to is a good one
+		}
 		agent := Current()
 		if ctx.Err() != nil || agent == nil {
 			continue

@@ -14,7 +14,7 @@ import (
 func TestPackageKey(t *testing.T) {
 	for in, want := range map[[2]string]string{
 		{"darwin", "arm64"}: "macos-arm64", {"darwin", "amd64"}: "macos-amd64", {"windows", "amd64"}: "windows",
-		{"windows", "arm64"}: "", {"linux", "amd64"}: "",
+		{"windows", "arm64"}: "", {"linux", "amd64"}: "linux", {"linux", "arm64"}: "",
 	} {
 		if got := packageKey(in[0], in[1]); got != want {
 			t.Errorf("packageKey(%v) = %q, want %q", in, got, want)

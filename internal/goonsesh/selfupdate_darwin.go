@@ -80,3 +80,8 @@ func startInstaller(dmg string) error {
 	}
 	return cmd.Process.Release()
 }
+
+// UseInstalledUpdate is Linux's (selfupdate_linux.go): here the helper replaces the app itself.
+func UseInstalledUpdate(string) {}
+
+func updateRuns() {}

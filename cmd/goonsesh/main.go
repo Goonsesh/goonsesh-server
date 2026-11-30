@@ -48,6 +48,8 @@ import (
 func main() {
 	defer recoverPanic()
 	goonsesh.RememberStart()
+	// Linux: a newer version this server installed for itself runs in place of this one.
+	goonsesh.UseInstalledUpdate(config.GoonseshDataDir())
 	initLogTemp()
 
 	headless := pflag.Bool("headless", false, "run the server without a window or menu-bar icon (NAS, Docker)")
@@ -108,9 +110,14 @@ func main() {
 		go goonsesh.WatchProgram(context.Background(), func() { startAgain(server, mgr) })
 	}
 
-	// A Mac and Windows: the app installs a newer version itself, when nobody is watching
-	// (internal/goonsesh/selfupdate.go).
-	go goonsesh.WatchSelfUpdate(context.Background(), func() { stopForUpdate(server, mgr) })
+	// The app installs a newer version itself, when nobody is watching (internal/goonsesh/
+	// selfupdate.go). A Mac and Windows end for a helper that puts it in place; Linux becomes it.
+	go goonsesh.WatchSelfUpdate(context.Background(), func() {
+		if runtime.GOOS == "linux" {
+			startAgain(server, mgr)
+		}
+		stopForUpdate(server, mgr)
+	})
 
 	if gui {
 		runApp(cfg) // blocks on the main thread until Quit
