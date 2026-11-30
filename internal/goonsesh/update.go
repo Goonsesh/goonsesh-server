@@ -115,24 +115,24 @@ func (a *Agent) Update() *Release {
 	return &release
 }
 
-func (a *Agent) checkUpdate(ctx context.Context) {
+func (a *Agent) checkUpdate(ctx context.Context) bool {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.opts.WebBase+updateFile, nil)
 	if err != nil {
-		return
+		return false
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {
-		return
+		return false
 	}
 	defer response.Body.Close()
 	// goonsesh.com answers a path it does not have with its app (text/html): no such file yet.
 	if response.StatusCode != http.StatusOK || !strings.Contains(response.Header.Get("Content-Type"), "json") {
-		return
+		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	if err != nil {
-		return
+		return false
 	}
 	release := readRelease(raw, a.opts.WebBase)
 	updates.mu.Lock()
@@ -142,13 +142,15 @@ func (a *Agent) checkUpdate(ctx context.Context) {
 	if release != nil && NewerVersion(release.Version, a.opts.Version) {
 		logger.Infof("[goonsesh] Goonsesh Server %s is out (this is %s): %s", release.Version, a.opts.Version, release.Page)
 	}
+	return true
 }
 
 // CheckUpdateNow reads goonsesh.com's file now (the menu's "Check for a newer version") and returns
-// the newer version, nil when this is the newest.
-func (a *Agent) CheckUpdateNow(ctx context.Context) *Release {
-	a.checkUpdate(ctx)
-	return a.Update()
+// the newer version, nil when this is the newest. reached is false when goonsesh.com did not answer:
+// "the newest" is then not known.
+func (a *Agent) CheckUpdateNow(ctx context.Context) (update *Release, reached bool) {
+	reached = a.checkUpdate(ctx)
+	return a.Update(), reached
 }
 
 // WatchUpdates looks for a newer version now and every hour.

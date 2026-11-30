@@ -20,6 +20,9 @@
   let moved = {};           // Stash folder → where it is on this computer ("" = left out)
   let finishing = false;
   let waitingForBrowser = false;
+  let view = "home";        // after setup: "home" | "settings"
+  let checked = null;       // what the last look for a newer version found: { update, reached, installing }
+  let checking = false;
 
   async function api(path, body) {
     const init = body === undefined
@@ -79,6 +82,7 @@
     const version = (state.version || "").split(" ")[0].replace(/-g[0-9a-f]+$/, "");
     text("version", version ? `· ${version}` : "");
 
+    $("open-settings").hidden = true;
     if (!state.connected) {
       $("connect-text").hidden = waitingForBrowser;
       $("connect-waiting").hidden = !waitingForBrowser;
@@ -97,8 +101,8 @@
       return renderLibrary();
     }
 
-    if (state.job) return renderWorking();
-    return renderDone();
+    $("open-settings").hidden = false;
+    return view === "settings" ? renderSettings() : renderHome();
   }
 
   function renderLibrary() {
@@ -188,14 +192,149 @@
     show("working");
   }
 
-  function renderDone() {
-    text("done-text", state.sceneCount > 0
-      ? `${plural(state.sceneCount, "scene is", "scenes are")} in your library.`
-      : "Your library is set up. New videos show up after the next scan.");
+  // ---- after setup: home and settings --------------------------------------
+
+  const shortVersion = (version) => (version || "").split(" ")[0];
+
+  // "3 minutes ago", "in 20 minutes": the scheduler's times, as a person says them.
+  function relative(iso) {
+    if (!iso) return "";
+    const seconds = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+    const ahead = seconds > 0;
+    const size = Math.abs(seconds);
+    const amount = size < 90 ? "a minute"
+      : size < 3600 ? `${Math.round(size / 60)} minutes`
+      : size < 5400 ? "an hour"
+      : size < 86400 ? `${Math.round(size / 3600)} hours`
+      : `${Math.round(size / 86400)} days`;
+    if (size < 45) return ahead ? "in a moment" : "just now";
+    return ahead ? `in ${amount}` : `${amount} ago`;
+  }
+
+  function bar(id, fraction) {
+    $(`${id}-wrap`).hidden = fraction === null;
+    if (fraction !== null) $(id).style.width = `${Math.max(2, Math.round(fraction * 100))}%`;
+  }
+
+  const PROBLEMS = {
+    ffmpeg: "Goonsesh Server is getting ffmpeg, the program that reads your videos. Scanning and playing work once it is there.",
+  };
+
+  function renderHome() {
+    const home = state.home || {};
+    const offline = !!state.agentError;
+    $("home-status").classList.toggle("status--off", offline);
+    text("home-status", offline
+      ? "Running, but goonsesh can't be reached"
+      : state.ownerName ? `Running, connected as @${state.ownerName}` : "Running and connected");
+
+    const problem = (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
+    $("home-problem").hidden = !problem;
+    if (problem) text("home-problem", problem);
+
+    const update = (checked && checked.update) || state.update;
+    $("home-update").hidden = !update;
+    if (update) {
+      const installing = checked && checked.installing;
+      text("home-update-text", installing
+        ? `Installing version ${update.version}. Goonsesh Server restarts in a moment.`
+        : `Version ${update.version} is out.`);
+      $("home-install").hidden = !!installing;
+      $("home-install").textContent = home.canSelfUpdate ? "Install" : "How to update";
+    }
+
+    text("home-videos", (state.sceneCount || 0).toLocaleString());
+    text("home-folders", (home.folders || 0).toLocaleString());
+    text("home-last", home.lastScanAt ? relative(home.lastScanAt) : "Not yet");
+    text("home-next", !home.autoScan ? "Automatic scans are off"
+      : home.nextScanAt ? `Next ${relative(home.nextScanAt)}` : "");
+
+    const job = state.job;
+    text("home-job", job ? job.description : "Nothing to do. New videos are picked up with the next scan.");
+    bar("home-job-bar", job ? (job.progress >= 0 ? job.progress : 0.04) : null);
+    $("scan-now").disabled = !!job;
+    $("scan-now").textContent = job ? "Working…" : "Scan now";
+
+    // Hashing for goonsesh: only said while goonsesh asks for it.
+    const hashes = home.fingerprints;
+    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes;
+    if (hashes) {
+      const done = hashes.total > 0 && hashes.done >= hashes.total;
+      text("home-hashes-text", home.fingerprintsPaused
+        ? `Paused on this computer. ${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos are done.`
+        : done ? `All ${hashes.total.toLocaleString()} videos are done. goonsesh can find their clips and tags.`
+        : `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos. This runs quietly and can take days for a large library.`);
+      bar("home-hashes-bar", hashes.total > 0 ? hashes.done / hashes.total : 0);
+    }
     $("premium-note").hidden = !!state.remoteAccess;
-    $("tray-note").hidden = !state.inApp;
-    $("tray-note").textContent = `Goonsesh Server keeps running in your ${state.trayPlace || "menu bar"}. You can close this window.`;
-    show("done");
+    show("home");
+  }
+
+  function renderSettings() {
+    const home = state.home || {};
+    text("set-account", state.ownerName ? `@${state.ownerName}` : "Connected");
+    text("set-computer", state.serverName || "");
+    text("set-tray", state.trayPlace || "menu bar");
+
+    $("set-login-row").hidden = home.startAtLogin === undefined;
+    $("set-login").checked = !!home.startAtLogin;
+    $("set-scan").checked = !!home.autoScan;
+    text("set-scan-note", home.scanEveryMinutes > 0
+      ? `Looks for new videos every ${home.scanEveryMinutes} minutes.`
+      : "Looks for new videos by itself.");
+
+    const wanted = !!home.fingerprintsWanted;
+    $("set-hashes").disabled = !wanted;
+    $("set-hashes").checked = wanted && !home.fingerprintsPaused;
+    text("set-hashes-note", !wanted
+      ? "Turned off for this computer in My Library. Nothing is hashed or sent."
+      : home.fingerprintsPaused
+        ? "Paused: this computer hashes and sends nothing. What goonsesh already has stays until you turn it off in My Library."
+        : "This computer hashes your videos so goonsesh can find their clips and tags. Only the hashes are sent, never a video.");
+
+    text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
+    const update = (checked && checked.update) || state.update;
+    $("set-check").disabled = checking;
+    $("set-check").textContent = checking ? "Checking…" : "Check for a newer version";
+    let note = home.canSelfUpdate ? "Newer versions install themselves." : "";
+    if (checked && !checked.reached) note = "goonsesh.com did not answer. Check your internet connection.";
+    else if (checked && checked.installing) note = `Installing version ${update.version}. Goonsesh Server restarts in a moment.`;
+    else if (update) note = `Version ${update.version} is out.`;
+    else if (checked) note = "This is the newest version.";
+    text("set-update-note", note);
+    $("set-install").hidden = !update || !!(checked && checked.installing);
+    $("set-install").textContent = home.canSelfUpdate ? `Install version ${update ? update.version : ""}` : "How to update";
+    show("settings");
+  }
+
+  async function checkForUpdate(install) {
+    checking = true;
+    render();
+    try {
+      checked = await api("update", { install: !!install });
+    } catch (error) {
+      checked = { update: null, reached: false };
+    }
+    checking = false;
+    render();
+  }
+
+  // Install: the app does it where it can; where it cannot, goonsesh as this computer serves it says how.
+  function installUpdate() {
+    if (state.home && state.home.canSelfUpdate) return checkForUpdate(true);
+    return openExternal("update");
+  }
+
+  async function saveSetting(body, box) {
+    $("set-error").hidden = true;
+    try {
+      await api("settings", body);
+    } catch (error) {
+      text("set-error", error.message);
+      $("set-error").hidden = false;
+      if (box) box.checked = !box.checked;
+    }
+    await refresh();
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -340,6 +479,19 @@
   });
   $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked }));
   $("open-library").addEventListener("click", () => openExternal("library"));
+  $("open-settings").addEventListener("click", () => { view = view === "settings" ? "home" : "settings"; render(); });
+  $("close-settings").addEventListener("click", () => { view = "home"; render(); });
+  $("scan-now").addEventListener("click", async () => {
+    $("scan-now").disabled = true;
+    await api("scan", {}).catch(() => null);
+    refresh();
+  });
+  $("home-install").addEventListener("click", installUpdate);
+  $("set-install").addEventListener("click", installUpdate);
+  $("set-check").addEventListener("click", () => checkForUpdate(false));
+  $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
+  $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
+  $("set-hashes").addEventListener("change", (event) => saveSetting({ fingerprintsPaused: !event.target.checked }, event.target));
   $("manage").addEventListener("click", () => openExternal("manage"));
 
   // ---- polling -----------------------------------------------------------

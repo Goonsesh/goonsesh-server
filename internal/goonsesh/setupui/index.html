@@ -15,6 +15,9 @@
     <header class="brand">
       <img src="/goonsesh/setup/logo.png" alt="Goonsesh" class="brand__logo">
       <span class="brand__product">Server</span>
+      <button type="button" class="gear" id="open-settings" aria-label="Settings" title="Settings" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
     </header>
 
     <section class="screen screen--center" data-screen="loading">
@@ -111,16 +114,69 @@
       </div>
     </section>
 
-    <section class="screen" data-screen="done" hidden>
+    <section class="screen" data-screen="home" hidden>
       <div class="screen__body">
-        <h1>You're ready</h1>
-        <p class="text" id="done-text"></p>
+        <p class="status" id="home-status"></p>
+        <p class="notice" id="home-problem" hidden></p>
+        <div class="notice notice--row" id="home-update" hidden>
+          <span id="home-update-text"></span>
+          <button type="button" class="btn btn--primary btn--small" id="home-install">Install</button>
+        </div>
+
+        <h2>Library</h2>
+        <ul class="rows rows--pairs">
+          <li><span>Videos</span><b id="home-videos"></b></li>
+          <li><span>Folders</span><b id="home-folders"></b></li>
+          <li><span>Last scan<small id="home-next"></small></span><b id="home-last"></b></li>
+        </ul>
+
+        <h2>Right now</h2>
+        <p class="text" id="home-job"></p>
+        <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
+
+        <div id="home-hashes" hidden>
+          <h2>Recognising your videos</h2>
+          <p class="text" id="home-hashes-text"></p>
+          <div class="bar" id="home-hashes-bar-wrap"><div class="bar__fill" id="home-hashes-bar"></div></div>
+        </div>
         <p class="text dim" id="premium-note" hidden>Watching from anywhere on goonsesh.com is part of Premium.</p>
-        <p class="text dim" id="tray-note" hidden>Goonsesh Server keeps running in your menu bar. You can close this window.</p>
       </div>
       <div class="actions">
         <button type="button" class="btn btn--primary" id="open-library">Open My Library</button>
-        <button type="button" class="btn btn--secondary" id="manage">Manage library on this computer</button>
+        <div class="actions__pair">
+          <button type="button" class="btn btn--secondary" id="manage">Manage library</button>
+          <button type="button" class="btn btn--secondary" id="scan-now">Scan now</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="settings" hidden>
+      <div class="screen__body">
+        <button type="button" class="link link--back" id="close-settings">‹ Back</button>
+        <h1>Settings</h1>
+
+        <h2>Account</h2>
+        <ul class="rows rows--pairs">
+          <li><span>Signed in as</span><b id="set-account"></b></li>
+          <li><span>This computer</span><b id="set-computer"></b></li>
+        </ul>
+
+        <h2>This computer</h2>
+        <ul class="rows">
+          <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
+          <li><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
+          <li><span>Recognise my videos<small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Recognise my videos"></li>
+        </ul>
+
+        <h2>Version</h2>
+        <ul class="rows">
+          <li><span><span id="set-version"></span><small id="set-update-note"></small></span></li>
+        </ul>
+        <div class="set-buttons">
+          <button type="button" class="btn btn--secondary btn--small" id="set-check">Check for a newer version</button>
+          <button type="button" class="btn btn--primary btn--small" id="set-install" hidden>Install</button>
+        </div>
+        <p class="error" id="set-error" hidden></p>
       </div>
     </section>
 

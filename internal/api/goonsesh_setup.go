@@ -61,6 +61,9 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stash", goonseshSetupLocateStash)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/finish", s.goonseshSetupFinish(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/close", func(w http.ResponseWriter, r *http.Request) {
 			writeGoonseshJSON(w, http.StatusOK, map[string]bool{"closed": goonsesh.HideWindow()})
 		})
@@ -242,6 +245,7 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 				return err
 			})
 			out["sceneCount"] = count
+			out["home"] = goonseshHome(agent, mgr, count)
 		} else {
 			out["stash"] = findStashCached()
 		}
@@ -386,6 +390,8 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 			url = agent.Status().ConnectURL
 		case "library":
 			url = agent.WebBase() + "/mylibrary"
+		case "update": // how to install a newer version by hand, where the app cannot do it itself
+			url = agent.WebBase() + "/mylibrary/connect?update=1"
 		case "manage":
 			url = "http://localhost:" + strconv.Itoa(config.GetInstance().GetPort()) + "/"
 		case "reset":
@@ -415,7 +421,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 // not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
 // lead.
 func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, host string) string {
-	if url == "" || target != "signin" && target != "library" || !strings.HasPrefix(url, agent.WebBase()) {
+	if url == "" || target != "signin" && target != "library" && target != "update" || !strings.HasPrefix(url, agent.WebBase()) {
 		return url
 	}
 	local := agent.WebAppURL()

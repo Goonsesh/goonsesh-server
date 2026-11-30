@@ -120,6 +120,13 @@ var selfUpdate = struct {
 	now  chan struct{}
 }{now: make(chan struct{}, 1)}
 
+// CanSelfUpdate says whether this app installs a newer version itself.
+func CanSelfUpdate() bool {
+	selfUpdate.mu.Lock()
+	defer selfUpdate.mu.Unlock()
+	return selfUpdate.able
+}
+
 // InstallUpdateNow has WatchSelfUpdate install the newer version at once, a film or not: the member
 // asked for it. False where this app cannot install one itself.
 func InstallUpdateNow() bool {

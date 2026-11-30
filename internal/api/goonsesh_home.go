@@ -1,0 +1,148 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/stashapp/stash/internal/goonsesh"
+	"github.com/stashapp/stash/internal/manager"
+	"github.com/stashapp/stash/internal/manager/config"
+	"github.com/stashapp/stash/pkg/logger"
+)
+
+// The app window after setup (2026-11-30): what this server is doing, and what the menu-bar icon
+// could already do, in the window itself — scan now, look for a newer version (with an answer),
+// start at login, automatic scans, whether videos are hashed for goonsesh. Everything here is this
+// computer's own: the window never shows goonsesh.com, and nothing here signs anybody in.
+
+// goonseshHome is what the window's home and settings screens show, added to the setup state.
+func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[string]any {
+	board := goonseshBoard
+	board.mu.Lock()
+	last, next, every, auto := board.lastScan, board.nextScan, board.every, board.autoScanning()
+	board.mu.Unlock()
+	out := map[string]any{
+		"folders":          len(config.GetInstance().GetStashPaths().Paths()),
+		"lastScanAt":       goonseshTime(last),
+		"nextScanAt":       goonseshTime(next),
+		"scanEveryMinutes": int(every / time.Minute),
+		"autoScan":         auto,
+		"problems":         goonseshProblems(mgr),
+		// Hashing for goonsesh: what goonsesh asks for (the switch on goonsesh.com's computer page),
+		// whether this computer holds it back, and how far it is.
+		"fingerprintsWanted": agent.SharesFingerprints(),
+		"fingerprintsPaused": goonseshFingerprints.isPaused(),
+		"fingerprints":       goonseshFingerprints.counts(scenes),
+		"canSelfUpdate":      goonsesh.CanSelfUpdate(),
+	}
+	if enabled, ok := goonsesh.StartsAtLogin(); ok {
+		out["startAtLogin"] = enabled
+	}
+	return out
+}
+
+// goonseshHomeScan: POST /goonsesh/setup/scan — look for new videos now.
+func goonseshHomeScan(w http.ResponseWriter, r *http.Request) {
+	goonseshUnreadables.forgetAll()
+	started := goonseshBoard.startPipeline(manager.GetInstance())
+	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"started": started})
+}
+
+// goonseshHomeUpdate: POST /goonsesh/setup/update {"install": bool} — reads goonsesh.com's file
+// now and says what it found; with install, has the app install the newer version at once.
+func goonseshHomeUpdate(agent *goonsesh.Agent) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Install bool `json:"install"`
+		}
+		_ = readGoonseshBody(r, &in)
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		update, reached := agent.CheckUpdateNow(ctx)
+		out := map[string]any{"version": agent.Version(), "update": update, "reached": reached, "canInstall": goonsesh.CanSelfUpdate()}
+		if update != nil && in.Install {
+			out["installing"] = goonsesh.InstallUpdateNow()
+		}
+		writeGoonseshJSON(w, http.StatusOK, out)
+	}
+}
+
+// goonseshHomeSettings: POST /goonsesh/setup/settings — any of the window's switches.
+func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		AutoScan           *bool `json:"autoScan"`
+		FingerprintsPaused *bool `json:"fingerprintsPaused"`
+		StartAtLogin       *bool `json:"startAtLogin"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	fail := func(err error) {
+		logger.Warnf("[goonsesh] setting not saved: %v", err)
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the setting."})
+	}
+	if in.AutoScan != nil {
+		if err := goonseshBoard.setAutoScan(*in.AutoScan); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.FingerprintsPaused != nil {
+		if err := goonseshFingerprints.setPaused(*in.FingerprintsPaused); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.StartAtLogin != nil {
+		if err := goonsesh.SetStartAtLogin(*in.StartAtLogin); err != nil {
+			fail(err)
+			return
+		}
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"saved": true})
+}
+
+// ---- hashing held back on this computer ----
+
+// A file beside the settings: there, this computer hashes nothing and sends nothing, whatever
+// goonsesh asks for. What goonsesh already has stays there until the switch on goonsesh.com's
+// computer page is turned off (that is what deletes it); the hashes kept here stay too.
+const goonseshFingerprintsPausedFile = "goonsesh-fingerprints-paused"
+
+func (f *goonseshFingerprinter) pausedPath() string {
+	if f.agent == nil {
+		return ""
+	}
+	return f.agent.DataDir() + string(os.PathSeparator) + goonseshFingerprintsPausedFile
+}
+
+func (f *goonseshFingerprinter) isPaused() bool {
+	f.mu.Lock()
+	path := f.pausedPath()
+	f.mu.Unlock()
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func (f *goonseshFingerprinter) setPaused(paused bool) error {
+	f.mu.Lock()
+	path := f.pausedPath()
+	f.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	if paused {
+		return os.WriteFile(path, []byte("1\n"), 0o600)
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	go f.kick()
+	return nil
+}

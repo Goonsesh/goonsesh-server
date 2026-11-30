@@ -114,6 +114,9 @@ func startGoonseshFingerprints(agent *goonsesh.Agent, mgr *manager.Manager) {
 
 // kick starts a round unless one is running.
 func (f *goonseshFingerprinter) kick() {
+	if f.isPaused() { // held back in the app window (goonsesh_home.go)
+		return
+	}
 	f.mu.Lock()
 	if f.running || f.agent == nil || config.GetInstance().IsNewSystem() {
 		f.mu.Unlock()
@@ -245,6 +248,9 @@ func goonseshInLanes[J any](jobs []J, second func() bool, do func(job J, softwar
 // one hashes a video and sends what came of it. False ends the round: goonsesh wants no
 // fingerprints any more, or could not be reached.
 func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goonseshFingerprintJob, softwareOnly bool) bool {
+	if f.isPaused() {
+		return false
+	}
 	if !f.agent.SharesFingerprints() {
 		f.mu.Lock()
 		f.forgetLocked()

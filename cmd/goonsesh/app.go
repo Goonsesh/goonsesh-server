@@ -143,9 +143,11 @@ func runApp(cfg *config.Config) {
 		check.SetLabel("Checking…")
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			update := agent.CheckUpdateNow(ctx)
+			update, reached := agent.CheckUpdateNow(ctx)
 			cancel()
 			switch {
+			case update == nil && !reached:
+				check.SetLabel("goonsesh.com did not answer")
 			case update == nil:
 				check.SetLabel("This is the newest version")
 			case goonsesh.InstallUpdateNow():
@@ -172,6 +174,19 @@ func runApp(cfg *config.Config) {
 			startAtLogin.SetChecked(autostartEnabled(app))
 		}
 	})
+	// The window's settings switch the same thing: the two stay in step.
+	goonsesh.AttachAutostart(
+		func() bool { return autostartEnabled(app) },
+		func(on bool) error {
+			var err error
+			if on {
+				err = app.Autostart.Enable()
+			} else {
+				err = app.Autostart.Disable()
+			}
+			startAtLogin.SetChecked(autostartEnabled(app))
+			return err
+		})
 	menu.AddSeparator()
 	menu.Add("Quit Goonsesh Server").OnClick(func(*application.Context) { app.Quit() })
 	tray.SetMenu(menu)

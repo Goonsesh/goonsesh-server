@@ -204,3 +204,88 @@ h1 {
 .facts strong { color: var(--text); font-weight: 600; }
 .facts--tight { margin-bottom: 10px; font-size: 0.82rem; }
 .facts--tight li { padding: 5px 0; }
+
+/* ---- the window after setup: home and settings (2026-11-30) ---- */
+.brand .gear {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+.brand .gear:hover { background: var(--fill); color: var(--text); }
+.brand:has(.gear:not([hidden])) { margin-bottom: 18px; }
+
+h2 {
+  margin: 18px 0 6px;
+  font: 600 0.72rem/1.2 "Space Grotesk", sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.screen__body > h2:first-child { margin-top: 0; }
+
+.status { margin: 0 0 4px; font-weight: 600; }
+.status::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.status--off::before { background: var(--danger); }
+
+.notice { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: 0.88rem; }
+.notice--row { display: flex; align-items: center; gap: 12px; }
+.notice--row span { flex: 1; min-width: 0; }
+
+.screen[data-screen="home"] .rows li,
+.screen[data-screen="settings"] .rows li { word-break: normal; }
+.screen[data-screen="settings"] h1 { margin-bottom: 4px; }
+.rows b { flex: none; font-weight: 600; text-align: right; }
+.rows li .btn { flex: none; }
+.rows { margin-bottom: 0; }
+.screen[data-screen="home"] .text,
+.screen[data-screen="settings"] .text { margin-bottom: 8px; font-size: 0.88rem; }
+
+.actions__pair { display: flex; gap: 8px; }
+.actions__pair .btn { flex: 1; }
+
+.link--back { display: block; margin: 0 0 10px; text-decoration: none; }
+.set-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+#set-error { margin-top: 12px; }
+
+/* A switch: the checkbox itself, drawn as one. */
+.switch {
+  appearance: none;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border-radius: 999px;
+  background: rgba(var(--ink), 0.18);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(16px); }
+.switch:disabled { opacity: 0.4; cursor: default; }

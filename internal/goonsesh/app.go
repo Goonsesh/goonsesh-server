@@ -1,6 +1,9 @@
 package goonsesh
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 // The desktop app (cmd/goonsesh) shows the setup screen in a window of its own and lives in the
 // menu bar / tray afterwards. The server half reaches that window through these few hooks — the
@@ -89,4 +92,41 @@ func HideWindow() bool {
 	}
 	hide()
 	return true
+}
+
+// ---- start at login: the desktop app's, switched from the window too ----
+
+var autostart struct {
+	sync.RWMutex
+	get func() bool
+	set func(bool) error
+}
+
+// AttachAutostart is called by the desktop app with how "start at login" is read and switched.
+func AttachAutostart(get func() bool, set func(bool) error) {
+	autostart.Lock()
+	autostart.get, autostart.set = get, set
+	autostart.Unlock()
+}
+
+// StartsAtLogin: whether the app starts at login; ok is false where there is no app (the server alone).
+func StartsAtLogin() (enabled, ok bool) {
+	autostart.RLock()
+	get := autostart.get
+	autostart.RUnlock()
+	if get == nil {
+		return false, false
+	}
+	return get(), true
+}
+
+// SetStartAtLogin switches it.
+func SetStartAtLogin(on bool) error {
+	autostart.RLock()
+	set := autostart.set
+	autostart.RUnlock()
+	if set == nil {
+		return errors.New("this is not the desktop app")
+	}
+	return set(on)
 }
