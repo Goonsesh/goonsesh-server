@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stashapp/stash/pkg/logger"
@@ -113,6 +114,28 @@ func fetchPackage(ctx context.Context, address, sum, dir, name string) (string, 
 	return path, nil
 }
 
+var selfUpdate = struct {
+	mu   sync.Mutex
+	able bool
+	now  chan struct{}
+}{now: make(chan struct{}, 1)}
+
+// InstallUpdateNow has WatchSelfUpdate install the newer version at once, a film or not: the member
+// asked for it. False where this app cannot install one itself.
+func InstallUpdateNow() bool {
+	selfUpdate.mu.Lock()
+	able := selfUpdate.able
+	selfUpdate.mu.Unlock()
+	if !able {
+		return false
+	}
+	select {
+	case selfUpdate.now <- struct{}{}:
+	default:
+	}
+	return true
+}
+
 // WatchSelfUpdate installs a newer version when there is one and nobody is watching. stop ends
 // the server gently and the process with it; the helper started before it puts the new version in
 // place and starts it.
@@ -125,9 +148,20 @@ func WatchSelfUpdate(ctx context.Context, stop func()) {
 		logger.Infof("[goonsesh] this app does not update itself: %s", reason)
 		return
 	}
+	selfUpdate.mu.Lock()
+	selfUpdate.able = true
+	selfUpdate.mu.Unlock()
 	tried := ""
 	for first := true; ctx.Err() == nil; first = false {
-		sleep(ctx, selfUpdateCheckEvery)
+		asked := false
+		timer := time.NewTimer(selfUpdateCheckEvery)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		case <-selfUpdate.now:
+			asked, tried = true, "" // the member asked: a version that failed before is tried again
+		}
+		timer.Stop()
 		if first && ctx.Err() == nil {
 			updateRuns() // it has run for a minute: the version it was updated to is a good one
 		}
@@ -137,7 +171,7 @@ func WatchSelfUpdate(ctx context.Context, stop func()) {
 		}
 		release := agent.Update()
 		address, sum, ok := packageFor(release, key, agent.opts.WebBase)
-		if !ok || watchedAt(time.Now()) {
+		if !ok || (watchedAt(time.Now()) && !asked) {
 			continue
 		}
 		// A package is installed once. If goonsesh.com's file names a version the package then

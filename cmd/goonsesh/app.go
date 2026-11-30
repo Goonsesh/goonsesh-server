@@ -3,11 +3,13 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -128,18 +130,33 @@ func runApp(cfg *config.Config) {
 	menu.Add("Manage library on this computer").OnClick(func(*application.Context) {
 		_ = app.Browser.OpenURL(local + "/")
 	})
-	// A newer version, when goonsesh.com names one: its page, in the member's browser.
-	menu.Add("Check for a newer version").OnClick(func(*application.Context) {
-		page := ""
-		if agent := goonsesh.Current(); agent != nil {
-			page = agent.WebBase() + "/mylibrary/computer"
-			if update := agent.Update(); update != nil {
-				page = update.Page
+	// Looks now, says what it found in the menu itself, and installs a newer version at once. No
+	// browser: where this app cannot install it (Linux without its tools), goonsesh as this
+	// computer serves it says how.
+	const checkLabel = "Check for a newer version"
+	check := menu.Add(checkLabel)
+	check.OnClick(func(*application.Context) {
+		agent := goonsesh.Current()
+		if agent == nil {
+			return
+		}
+		check.SetLabel("Checking…")
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			update := agent.CheckUpdateNow(ctx)
+			cancel()
+			switch {
+			case update == nil:
+				check.SetLabel("This is the newest version")
+			case goonsesh.InstallUpdateNow():
+				check.SetLabel("Installing " + update.Version + "…")
+			default:
+				check.SetLabel("Version " + update.Version + " is out")
+				openGoonsesh("/mylibrary/connect")
 			}
-		}
-		if page != "" {
-			_ = app.Browser.OpenURL(page)
-		}
+			time.Sleep(15 * time.Second)
+			check.SetLabel(checkLabel)
+		}()
 	})
 	menu.AddSeparator()
 	startAtLogin := menu.AddCheckbox("Start at login", autostartEnabled(app))

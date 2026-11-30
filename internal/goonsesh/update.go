@@ -25,7 +25,7 @@ import (
 
 const (
 	updateFile     = "/goonsesh-server.json"
-	updateInterval = 12 * time.Hour
+	updateInterval = time.Hour
 )
 
 // Release is a version of Goonsesh Server that can be had.
@@ -144,7 +144,14 @@ func (a *Agent) checkUpdate(ctx context.Context) {
 	}
 }
 
-// WatchUpdates looks for a newer version now and twice a day.
+// CheckUpdateNow reads goonsesh.com's file now (the menu's "Check for a newer version") and returns
+// the newer version, nil when this is the newest.
+func (a *Agent) CheckUpdateNow(ctx context.Context) *Release {
+	a.checkUpdate(ctx)
+	return a.Update()
+}
+
+// WatchUpdates looks for a newer version now and every hour.
 func (a *Agent) WatchUpdates(ctx context.Context) {
 	for ctx.Err() == nil {
 		a.checkUpdate(ctx)
