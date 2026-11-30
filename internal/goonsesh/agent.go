@@ -315,6 +315,7 @@ type Status struct {
 type Agent struct {
 	opts   Options
 	client *http.Client
+	slow   *http.Client // for the few calls that take long (slowCalls)
 
 	mu           sync.RWMutex
 	state        *State
@@ -333,7 +334,9 @@ type Agent struct {
 }
 
 func New(opts Options) *Agent {
-	a := &Agent{opts: opts, client: &http.Client{Timeout: 20 * time.Second, Transport: apiTransport()}, tunnelWake: make(chan struct{}, 1)}
+	transport := apiTransport()
+	a := &Agent{opts: opts, client: &http.Client{Timeout: 20 * time.Second, Transport: transport},
+		slow: &http.Client{Timeout: slowCallTimeout, Transport: transport}, tunnelWake: make(chan struct{}, 1)}
 	if state, err := loadState(opts.StatePath); err == nil {
 		a.state = state
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -732,6 +735,13 @@ type callError struct {
 func (e *callError) Error() string { return fmt.Sprintf("%s: %s (%s)", e.Name, e.Message, e.Status) }
 
 // call speaks the Firebase callable protocol: POST {"data": …}, answer {"result": …} or {"error": …}.
+// A report of two hundred videos' links is stored one by one on goonsesh, and their clips are
+// offered what it says: that took longer than the 20 seconds every other call gets, the answer never
+// arrived, and the same videos were reported again and again (2026-11-30).
+const slowCallTimeout = 3 * time.Minute
+
+var slowCalls = map[string]bool{"home_server_put_links": true}
+
 func (a *Agent) call(ctx context.Context, name string, data any, out any) error {
 	return a.callAs(ctx, "", name, data, out)
 }
@@ -750,7 +760,11 @@ func (a *Agent) callAs(ctx context.Context, idToken, name string, data any, out 
 	if idToken != "" {
 		req.Header.Set("Authorization", "Bearer "+idToken)
 	}
-	resp, err := a.client.Do(req)
+	client := a.client
+	if slowCalls[name] && a.slow != nil {
+		client = a.slow
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errOffline, err)
 	}

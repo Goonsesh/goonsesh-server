@@ -45,8 +45,11 @@ import (
 // switch is turned back on, sends what it kept instead of reading every video once more.
 
 const (
-	goonseshLinksFile     = "goonsesh-links.json"
-	goonseshLinksPerCall  = 200 // goonsesh takes this many videos in one report
+	goonseshLinksFile    = "goonsesh-links.json"
+	goonseshLinksPerCall = 50 // goonsesh takes up to 200 videos in one report; fewer answer sooner
+	// While a library is hashed for the first time — days — what was sent so far is reported in
+	// between, not only when the last video is done.
+	goonseshLinksEvery    = 10 * time.Minute
 	goonseshLinksPerScene = 5
 	goonseshLinkMaxLength = 2000
 	// What a video says about itself, as goonsesh keeps it (its videotags.clean_meta).
@@ -70,8 +73,11 @@ type goonseshFingerprinter struct {
 	links   map[int]string    // scene id → the digest of the source links goonsesh has
 	failed  map[int]time.Time // scene id → when it could not be read
 	running bool
-	agent   *goonsesh.Agent
-	mgr     *manager.Manager
+	// The source links: one report at a time, and when the last one was.
+	reporting  bool
+	reportedAt time.Time
+	agent      *goonsesh.Agent
+	mgr        *manager.Manager
 }
 
 var goonseshFingerprints = &goonseshFingerprinter{sent: map[int]string{}, links: map[int]string{}, failed: map[int]time.Time{}}
@@ -300,6 +306,7 @@ func (f *goonseshFingerprinter) one(ctx context.Context, ffmpeg string, job goon
 		f.sent[job.sceneID] = job.record()
 		f.saveLocked()
 		f.mu.Unlock()
+		f.reportLinksInBetween(ctx)
 		return true
 	default: // off, unpaired
 		f.mu.Lock()
@@ -568,11 +575,33 @@ func (f *goonseshFingerprinter) linksDue(ctx context.Context) ([]goonsesh.SceneL
 	return due, digests, err
 }
 
+// reportLinksInBetween reports during a long round, when the last report is a while ago.
+func (f *goonseshFingerprinter) reportLinksInBetween(ctx context.Context) {
+	f.mu.Lock()
+	due := !f.reporting && time.Since(f.reportedAt) > goonseshLinksEvery
+	f.mu.Unlock()
+	if due {
+		go f.reportLinks(ctx)
+	}
+}
+
 // reportLinks tells goonsesh the source links that changed, a batch at a time.
 func (f *goonseshFingerprinter) reportLinks(ctx context.Context) {
-	if f.agent == nil || !f.agent.SharesFingerprints() {
+	if f.agent == nil || !f.agent.SharesFingerprints() || f.isPaused() {
 		return
 	}
+	f.mu.Lock()
+	if f.reporting {
+		f.mu.Unlock()
+		return
+	}
+	f.reporting = true
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.reporting, f.reportedAt = false, time.Now()
+		f.mu.Unlock()
+	}()
 	due, digests, err := f.linksDue(ctx)
 	if err != nil {
 		logger.Warnf("[goonsesh] source links: %v", err)
