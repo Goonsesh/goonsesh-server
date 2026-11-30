@@ -73,7 +73,7 @@ type goonseshScreenPhotos struct {
 	Tags       []goonseshRef `json:"tags"`
 	// "landscape" (also ""), "portrait" or "any".
 	Orientation string `json:"orientation"`
-	// The short side at least: "720", "1080" (also ""), "1440", "2160", or "any".
+	// The short side at least, as the library filter's rungs: "360" … "2160", "1080" (also ""), or "any".
 	Quality string `json:"quality"`
 }
 
@@ -93,7 +93,7 @@ func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
 		s.Photos.Orientation = "landscape"
 	}
 	switch s.Photos.Quality {
-	case "720", "1080", "1440", "2160", "any":
+	case "360", "480", "720", "1080", "1440", "2160", "any":
 	default:
 		s.Photos.Quality = "1080"
 	}
