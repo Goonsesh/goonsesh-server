@@ -55,6 +55,8 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	startGoonseshScheduler(s.manager)
 	// Footage fingerprints for goonsesh, while the member lets it have them (goonsesh_fingerprints.go).
 	startGoonseshFingerprints(agent, s.manager)
+	// Photos as this computer's background and in its screen saver (goonsesh_screen.go).
+	startGoonseshScreen(agent, s.manager)
 	// goonsesh itself, fetched from goonsesh.com and served on a port of its own (webapp.go), on the
 	// same interfaces as Stash.
 	if port := agent.WebPort(); port > 0 {
@@ -166,6 +168,15 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Post("/merge", goonseshGalleryMerge(repo))
 		})
 		r.Get(goonseshPrefix+"/api/names", goonseshNames(repo))
+		// Photos on the computer's screen (goonsesh_screen.go): its settings, and for another of the
+		// member's computers, this library's photos made to its screen.
+		r.Get(goonseshPrefix+"/api/screen", goonseshScreenGet)
+		r.Post(goonseshPrefix+"/api/screen", goonseshScreenPost)
+		r.Post(goonseshPrefix+"/api/screen/next", goonseshScreenNext)
+		r.Post(goonseshPrefix+"/api/screen/saver/settings", goonseshScreenOpenSaverSettings)
+		r.Get(goonseshPrefix+"/api/screen/names", goonseshScreenNames(repo))
+		r.Get(goonseshPrefix+"/api/screen/photo", goonseshScreenPhoto(repo))
+		r.Get(goonseshPrefix+"/api/screen/count", goonseshScreenCount(repo))
 		r.Get(goonseshPrefix+"/api/tasks", goonseshTasksHandler)
 		r.Post(goonseshPrefix+"/api/tasks/scan", goonseshScanNow)
 		r.Post(goonseshPrefix+"/api/tasks/clean", goonseshCleanNow)

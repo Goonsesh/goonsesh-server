@@ -14,7 +14,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/stashapp/stash/internal/api"
 	"github.com/stashapp/stash/internal/goonsesh"
+	"github.com/stashapp/stash/internal/goonsesh/screen"
 	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/logger"
 )
@@ -160,6 +162,26 @@ func runApp(cfg *config.Config) {
 			check.SetLabel(checkLabel)
 		}()
 	})
+	// Library photos on this screen (internal/api/goonsesh_screen.go): a quick way to the member's
+	// own background (before sharing the screen) and to the next photo. Shown once the member has
+	// the feature and this computer can do it.
+	menu.AddSeparator()
+	background := menu.AddCheckbox("Library photos as background", false).SetHidden(true)
+	nextBackground := menu.Add("Next background").SetHidden(true)
+	background.OnClick(func(*application.Context) {
+		if err := api.GoonseshScreenSetWallpaper(background.Checked()); err != nil {
+			logger.Warnf("[goonsesh] background: %v", err)
+		}
+	})
+	nextBackground.OnClick(func(*application.Context) { api.GoonseshScreenNextWallpaper() })
+	api.AttachGoonseshScreenMenu(func(shown, on bool) {
+		background.SetHidden(!shown).SetChecked(on)
+		nextBackground.SetHidden(!shown || !on)
+		menu.Update()
+	})
+	// The screens' real pixels, for photos made to their size.
+	screen.AttachScreens(func() []screen.Size { return screenSizes(app) })
+
 	menu.AddSeparator()
 	startAtLogin := menu.AddCheckbox("Start at login", autostartEnabled(app))
 	startAtLogin.OnClick(func(*application.Context) {
@@ -220,4 +242,28 @@ func needsSetup() bool {
 func autostartEnabled(app *application.App) bool {
 	enabled, err := app.Autostart.IsEnabled()
 	return err == nil && enabled
+}
+
+// screenSizes are the screens in real pixels, the main one first.
+func screenSizes(app *application.App) []screen.Size {
+	var out []screen.Size
+	for _, sc := range app.Screen.GetAll() {
+		if sc == nil {
+			continue
+		}
+		scale := sc.ScaleFactor
+		if scale <= 0 {
+			scale = 1
+		}
+		size := screen.Size{Width: int(float32(sc.Size.Width)*scale + 0.5), Height: int(float32(sc.Size.Height)*scale + 0.5)}
+		if sc.PhysicalBounds.Width > size.Width {
+			size = screen.Size{Width: sc.PhysicalBounds.Width, Height: sc.PhysicalBounds.Height}
+		}
+		if sc.IsPrimary {
+			out = append([]screen.Size{size}, out...)
+		} else {
+			out = append(out, size)
+		}
+	}
+	return out
 }

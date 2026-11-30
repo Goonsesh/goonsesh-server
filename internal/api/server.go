@@ -344,6 +344,8 @@ func (s *Server) Start() error {
 
 // Shutdown gracefully shuts down the server without interrupting any active connections.
 func (s *Server) Shutdown() {
+	// The member's own background back before the app goes (goonsesh_screen.go).
+	goonseshScreenShutdown()
 	err := s.Server.Shutdown(context.TODO())
 	if err != nil {
 		logger.Errorf("Error shutting down http server: %v", err)

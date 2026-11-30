@@ -331,12 +331,17 @@ type Agent struct {
 	tunnelSession *yamux.Session
 	tunnelUp      bool
 	tunnelWake    chan struct{} // a ticket arrived: dial now, not at the next retry tick
+
+	peers         []Peer        // the member's other computers, when this one asked (peers.go)
+	screenAllowed bool          // from the latest heartbeat: photos on this screen are open to the member
+	beatWake      chan struct{} // a heartbeat now, not a minute from now (BeatNow)
 }
 
 func New(opts Options) *Agent {
 	transport := apiTransport()
 	a := &Agent{opts: opts, client: &http.Client{Timeout: 20 * time.Second, Transport: transport},
-		slow: &http.Client{Timeout: slowCallTimeout, Transport: transport}, tunnelWake: make(chan struct{}, 1)}
+		slow: &http.Client{Timeout: slowCallTimeout, Transport: transport}, tunnelWake: make(chan struct{}, 1),
+		beatWake: make(chan struct{}, 1)}
 	if state, err := loadState(opts.StatePath); err == nil {
 		a.state = state
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -356,7 +361,11 @@ func (a *Agent) Run(ctx context.Context) {
 			if err == nil {
 				// Answered "unpaired": offer a new link now, not a minute from now.
 				if a.paired() {
-					sleep(ctx, heartbeatInterval)
+					select {
+					case <-ctx.Done():
+					case <-time.After(heartbeatInterval):
+					case <-a.beatWake:
+					}
 				}
 				continue
 			}
@@ -565,11 +574,15 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		Tunnel       *tunnelInfo `json:"tunnel"`
 		Fingerprints bool        `json:"fingerprints"`
 		Sampling     string      `json:"fingerprintSampling"`
+		Peers        []Peer      `json:"peers"`
+		Screen       bool        `json:"screen"`
 	}
 	addresses := a.addresses()
 	beat := map[string]any{
 		"serverId": state.ServerID, "ts": ts, "sig": sig, "url": addresses[0], "urls": addresses, "version": a.opts.Version,
 	}
+	// Whether this computer keeps its own library, and whether it wants the member's others (peers.go).
+	heartbeatLibraryFields(beat)
 	err = a.call(ctx, "home_server_heartbeat", beat, &result)
 	if errors.Is(err, errOffline) && ctx.Err() == nil {
 		// Once more, at once: the connection kept from a minute ago is often one goonsesh's edge has
@@ -586,12 +599,13 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			logger.Warnf("[goonsesh] could not delete %s: %v", a.opts.StatePath, err)
 		}
 		a.mu.Lock()
-		a.state, a.fingerprints = nil, false
+		a.state, a.fingerprints, a.peers, a.screenAllowed = nil, false, nil, false
 		a.mu.Unlock()
 		a.setTunnel(nil)
 		return nil
 	}
 	a.setTunnel(result.Tunnel)
+	a.setPeers(result.Peers, result.Screen)
 	a.mu.Lock()
 	a.lastBeat, a.lastErr, a.errKind = time.Now(), "", ""
 	a.fingerprints = result.Fingerprints

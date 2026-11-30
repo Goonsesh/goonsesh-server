@@ -64,6 +64,12 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
+		// The window's "Screen" settings: the same as goonsesh.com's computer page (goonsesh_screen.go).
+		r.Get(goonseshSetupPath+"/screen", goonseshScreenGet)
+		r.Get(goonseshSetupPath+"/screen/names", goonseshScreenNames(s.manager.Repository))
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/screen", goonseshScreenPost)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/screen/next", goonseshScreenNext)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/screen/saver/settings", goonseshScreenOpenSaverSettings)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/close", func(w http.ResponseWriter, r *http.Request) {
 			writeGoonseshJSON(w, http.StatusOK, map[string]bool{"closed": goonsesh.HideWindow()})
 		})
@@ -248,6 +254,11 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			out["home"] = goonseshHome(agent, mgr, count)
 		} else {
 			out["stash"] = findStashCached()
+			// The member's other computers with a library: this one can use theirs instead.
+			if st.Paired {
+				goonseshScreen.lookingAtPeers()
+				out["otherLibraries"] = goonseshOtherLibraries(agent)
+			}
 		}
 		writeGoonseshJSON(w, http.StatusOK, out)
 	}
@@ -445,7 +456,7 @@ func requestHostname(r *http.Request) string {
 // --- finish -----------------------------------------------------------------------------------
 
 type setupFinishInput struct {
-	Mode    string   `json:"mode"` // "fresh" | "stash"
+	Mode    string   `json:"mode"` // "fresh" | "stash" | "other"
 	Folders []string `json:"folders"`
 	// Fresh mode: whether the folders' photos belong to the library too (picture folders and zips
 	// become galleries). Left out means yes; a folder's own switch in My Library changes it later.
@@ -453,6 +464,9 @@ type setupFinishInput struct {
 	// Stash mode: where a folder of the Stash library is on this computer, by the name Stash has
 	// for it; "" leaves the folder out. Only folders that are not here under their name need one.
 	Moved map[string]string `json:"moved"`
+	// Other mode: no library here; this computer shows the photos of the member's computer with this
+	// server id (goonsesh_screen.go).
+	LibraryOf string `json:"libraryOf"`
 }
 
 var setupRunning sync.Mutex
@@ -480,6 +494,12 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 			return
 		}
 
+		if in.Mode == "other" {
+			if peer, ok := agent.Peer(in.LibraryOf); !ok || !peer.Library {
+				writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "That computer isn't connected to your account any more."})
+				return
+			}
+		}
 		input, install, err := setupInputFor(in, mgr.Database.AppSchemaVersion())
 		if err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -500,6 +520,12 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 				logger.Warnf("[goonsesh] could not save the gallery setting: %v", err)
 			}
 		}
+		if in.Mode == "other" {
+			source := in.LibraryOf
+			if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
+				logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
+			}
+		}
 		logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))
 		go afterGoonseshSetup(mgr, install)
 		writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -518,6 +544,9 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 		return path, filepath.IsAbs(path) && err == nil && info.IsDir()
 	}
 	switch in.Mode {
+	case "other":
+		// No library on this computer: the photos come from another one (checked by the caller).
+		return input, nil, nil
 	case "fresh":
 		for _, path := range in.Folders {
 			path, ok := usable(path)
@@ -721,4 +750,15 @@ func trayPlace() string {
 		return "menu bar"
 	}
 	return "system tray"
+}
+
+// goonseshOtherLibraries are the member's other computers that keep a library.
+func goonseshOtherLibraries(agent *goonsesh.Agent) []goonseshScreenSource {
+	out := []goonseshScreenSource{}
+	for _, p := range agent.Peers() {
+		if p.Library {
+			out = append(out, goonseshScreenSource{ID: p.ServerID, Name: p.Name, Online: p.Online, Library: true})
+		}
+	}
+	return out
 }
