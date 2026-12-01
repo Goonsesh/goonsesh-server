@@ -17,3 +17,5 @@ func saverChosen(string) (bool, bool)          { return false, false }
 func openSaverSettings() error                 { return ErrUnsupported }
 
 func wallpaperPath() string { return "" }
+
+func scrubWallpaper(string) (int, error) { return 0, nil }

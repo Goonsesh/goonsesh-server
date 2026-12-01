@@ -13,3 +13,5 @@ func currentWallpaper() map[string]string { return nil }
 func restoreWallpaper(map[string]string) error { return ErrUnsupported }
 
 func wallpaperPath() string { return "" }
+
+func scrubWallpaper(string) (int, error) { return 0, nil }

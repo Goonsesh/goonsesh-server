@@ -40,6 +40,74 @@ static char *gsSetDesktopImage(const char *path) {
 	return failure;
 }
 
+// Whether a wallpaper store entry (a dict with Desktop → Content → Choices) shows a picture whose
+// file URL starts with one of the prefixes.
+static BOOL gsEntryShows(id entry, NSArray<NSString *> *prefixes) {
+	if (![entry isKindOfClass:NSDictionary.class]) return NO;
+	id choices = entry[@"Desktop"][@"Content"][@"Choices"];
+	if (![choices isKindOfClass:NSArray.class]) return NO;
+	for (id choice in (NSArray *)choices) {
+		if (![choice isKindOfClass:NSDictionary.class]) continue;
+		id config = ((NSDictionary *)choice)[@"Configuration"];
+		if (![config isKindOfClass:NSData.class]) continue;
+		id inner = [NSPropertyListSerialization propertyListWithData:config options:0 format:NULL error:NULL];
+		NSString *text = inner ? [inner description] : [[NSString alloc] initWithData:config encoding:NSASCIIStringEncoding];
+		for (NSString *prefix in prefixes) {
+			if (text && [text containsString:prefix]) return YES;
+		}
+	}
+	return NO;
+}
+
+// Takes every entry of the wallpaper store out that still shows a picture from dir: a Space's
+// default, a Space's display, a display, or the all-Spaces default. macOS then shows what the
+// member chose for everything else. Returns how many were taken out, -1 when the store could not
+// be read or written.
+static int gsScrubWallpaperStore(const char *storePath, const char *dirPath) {
+	@autoreleasepool {
+		NSString *store = [NSString stringWithUTF8String:storePath];
+		NSString *dir = [NSString stringWithUTF8String:dirPath];
+		NSData *data = [NSData dataWithContentsOfFile:store];
+		if (data == nil) return -1;
+		NSPropertyListFormat format = NSPropertyListBinaryFormat_v1_0;
+		NSMutableDictionary *root = [NSPropertyListSerialization propertyListWithData:data
+			options:NSPropertyListMutableContainersAndLeaves format:&format error:NULL];
+		if (![root isKindOfClass:NSMutableDictionary.class]) return -1;
+		NSString *url = [[NSURL fileURLWithPath:dir isDirectory:YES] absoluteString];
+		NSArray<NSString *> *prefixes = @[url, dir, [url stringByRemovingPercentEncoding] ?: url];
+		int removed = 0;
+		NSMutableDictionary *(^dict)(id) = ^NSMutableDictionary *(id value) {
+			return [value isKindOfClass:NSMutableDictionary.class] ? value : nil;
+		};
+		// Displays and Spaces: take the entries out; the Space or display falls back to the default.
+		NSMutableDictionary *displays = dict(root[@"Displays"]);
+		for (NSString *key in displays.allKeys) {
+			if (gsEntryShows(displays[key], prefixes)) { [displays removeObjectForKey:key]; removed++; }
+		}
+		NSMutableDictionary *spaces = dict(root[@"Spaces"]);
+		for (NSString *spaceKey in spaces.allKeys) {
+			NSMutableDictionary *space = dict(spaces[spaceKey]);
+			if (space == nil) continue;
+			if (gsEntryShows(space[@"Default"], prefixes)) { [space removeObjectForKey:@"Default"]; removed++; }
+			NSMutableDictionary *spaceDisplays = dict(space[@"Displays"]);
+			for (NSString *key in spaceDisplays.allKeys) {
+				if (gsEntryShows(spaceDisplays[key], prefixes)) { [spaceDisplays removeObjectForKey:key]; removed++; }
+			}
+			if (spaceDisplays != nil && spaceDisplays.count == 0) [space removeObjectForKey:@"Displays"];
+			if (space[@"Default"] == nil && space[@"Displays"] == nil) [spaces removeObjectForKey:spaceKey];
+		}
+		// The defaults for everything: their picture goes, so macOS falls back to its own.
+		for (NSString *key in @[@"AllSpacesAndDisplays", @"SystemDefault"]) {
+			NSMutableDictionary *entry = dict(root[key]);
+			if (gsEntryShows(entry, prefixes)) { [entry removeObjectForKey:@"Desktop"]; removed++; }
+		}
+		if (removed == 0) return 0;
+		NSData *out = [NSPropertyListSerialization dataWithPropertyList:root format:format options:0 error:NULL];
+		if (out == nil || ![out writeToFile:store atomically:YES]) return -1;
+		return removed;
+	}
+}
+
 // The main screen's picture now (free it), or NULL.
 static char *gsDesktopImage(void) {
 	__block char *path = NULL;
@@ -130,6 +198,42 @@ func restoreWallpaper(values map[string]string) error {
 		return nil
 	}
 	return setWallpaper(values["path"])
+}
+
+// scrubWallpaper takes every picture from dir out of the wallpaper store, on every Space and display,
+// and has the agent read it again. NSWorkspace sets the background of the Space that is open, so the
+// photos of earlier minutes stay on the Spaces the member left, and the lock screen shows one of
+// them even after the background was given back on the open one (seen 2026-12-01). Returns how
+// many entries went.
+func scrubWallpaper(dir string) (int, error) {
+	store := wallpaperStorePath()
+	if store == "" {
+		return 0, nil
+	}
+	if _, err := os.Stat(store); err != nil {
+		return 0, nil // before macOS 14 there is no store: NSWorkspace's setting is all there is
+	}
+	removed, err := scrubStore(store, dir)
+	if err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		_ = exec.Command("/usr/bin/killall", "WallpaperAgent").Run()
+		time.Sleep(1500 * time.Millisecond)
+	}
+	return removed, nil
+}
+
+// scrubStore takes the entries showing a picture from dir out of the store file at path.
+func scrubStore(path, dir string) (int, error) {
+	cstore, cdir := C.CString(path), C.CString(dir)
+	defer C.free(unsafe.Pointer(cstore))
+	defer C.free(unsafe.Pointer(cdir))
+	removed := int(C.gsScrubWallpaperStore(cstore, cdir))
+	if removed < 0 {
+		return 0, errors.New("could not read or write the wallpaper store")
+	}
+	return removed, nil
 }
 
 func wallpaperPath() string {

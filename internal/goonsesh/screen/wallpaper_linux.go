@@ -218,3 +218,6 @@ func wallpaperPath() string {
 	}
 	return ""
 }
+
+// One background setting per desktop session: nothing is left behind elsewhere.
+func scrubWallpaper(string) (int, error) { return 0, nil }

@@ -172,6 +172,20 @@ func ShowsOneFrom(dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// ScrubWallpaper takes every picture from dir out of wherever the system still keeps one after
+// the background was given back: macOS remembers a picture per Space and display, and its lock
+// screen shows them. Returns how many places held one.
+func ScrubWallpaper(dir string) (int, error) {
+	if wallpaperSupport() != "" {
+		return 0, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return 0, err
+	}
+	return scrubWallpaper(abs)
+}
+
 // RestoreWallpaper puts a saved background back.
 func RestoreWallpaper(saved *Saved) error {
 	if saved == nil || len(saved.Values) == 0 {

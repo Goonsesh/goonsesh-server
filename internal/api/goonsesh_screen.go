@@ -410,6 +410,7 @@ type goonseshScreenRunner struct {
 	saverSwapAt   time.Time
 	saverAllIn    bool      // fewer photos match than the folder holds, and all of them are in it
 	peersUntil    time.Time // the settings were looked at: the other computers are wanted a while
+	scrubbed      bool      // leftovers looked for once since this start (scrubLeftovers)
 }
 
 var goonseshScreen = &goonseshScreenRunner{wake: make(chan struct{}, 1)}
@@ -537,6 +538,7 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 		}
 	} else {
 		s.putBackWallpaper()
+		s.scrubLeftovers(hasScreen)
 	}
 
 	// The screen saver.
@@ -683,12 +685,42 @@ func (s *goonseshScreenRunner) putBackWallpaper() {
 			logger.Warnf("[goonsesh] screen: could not put the background back: %v", err)
 		}
 	}
+	// Whatever happened, no photo of the library stays anywhere the system keeps one: macOS keeps a
+	// picture per Space and display, and its lock screen shows it (2026-12-01: a member turned it
+	// off, chose his own picture, and the lock screen still showed a library photo).
+	if n, err := screen.ScrubWallpaper(s.wallpaperDir()); err != nil {
+		logger.Warnf("[goonsesh] screen: could not clear the photos from the system's background settings: %v", err)
+	} else if n > 0 {
+		logger.Infof("[goonsesh] screen: took %d leftover library photo(s) out of the background settings", n)
+	}
 	s.mu.Lock()
 	s.state.WallpaperOurs, s.state.Original = false, nil
 	s.wallpaperFile = ""
 	s.saveStateLocked()
 	s.mu.Unlock()
 	_ = os.RemoveAll(s.wallpaperDir())
+}
+
+// scrubLeftovers looks once per start, while the background is off, for library photos the system
+// still keeps (0.2.7 left them on the Spaces of a Mac it had already given the background back to).
+func (s *goonseshScreenRunner) scrubLeftovers(hasScreen bool) {
+	s.mu.Lock()
+	done := s.scrubbed
+	s.scrubbed = true
+	s.mu.Unlock()
+	if done || !hasScreen {
+		if !hasScreen {
+			s.mu.Lock()
+			s.scrubbed = false // not yet: no screen to ask
+			s.mu.Unlock()
+		}
+		return
+	}
+	if n, err := screen.ScrubWallpaper(s.wallpaperDir()); err != nil {
+		logger.Warnf("[goonsesh] screen: could not look for leftover photos in the background settings: %v", err)
+	} else if n > 0 {
+		logger.Infof("[goonsesh] screen: took %d leftover library photo(s) out of the background settings", n)
+	}
 }
 
 // keepSaver installs the screen saver, writes its settings and keeps its folder full and fresh.

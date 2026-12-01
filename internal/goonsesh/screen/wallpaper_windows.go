@@ -95,3 +95,6 @@ func restoreWallpaper(values map[string]string) error {
 func wallpaperPath() string {
 	return currentWallpaper()["path"]
 }
+
+// One background for every screen and desktop: nothing is left behind elsewhere.
+func scrubWallpaper(string) (int, error) { return 0, nil }
