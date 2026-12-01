@@ -493,7 +493,7 @@ func goonseshMetaNames(names []string, limit int) []string {
 }
 
 // goonseshSceneMeta is what a video says it is: what its owner filled in, and nothing of the file,
-// of ratings or of what was watched.
+// of ratings, of what was watched or of what the member favourited or saved.
 func goonseshSceneMeta(ctx context.Context, repo models.Repository, scene *models.Scene) goonsesh.SceneMeta {
 	meta := goonsesh.SceneMeta{
 		Title:    goonseshCut(strings.Join(strings.Fields(scene.Title), " "), goonseshMetaTitleLength),
@@ -522,6 +522,11 @@ func goonseshSceneMeta(ctx context.Context, repo models.Repository, scene *model
 		if tags, err := repo.Tag.FindMany(ctx, scene.TagIDs.List()); err == nil {
 			names := make([]string, 0, len(tags))
 			for _, tag := range tags {
+				// The library's own marks (Favorite, Saved) say what the member likes, not what
+				// the footage is: they never leave this computer.
+				if strings.HasPrefix(tag.Name, goonseshTagPrefix) {
+					continue
+				}
 				names = append(names, tag.Name)
 			}
 			meta.Tags = goonseshMetaNames(names, goonseshMetaTags)

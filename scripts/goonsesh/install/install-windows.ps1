@@ -24,6 +24,12 @@ function Stop-Install($why) { throw "Goonsesh Server was not installed: $why" }
 
 function Install-GoonseshServer {
     if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install 'it needs a 64-bit Windows.' }
+    # Not from a PowerShell "as administrator": the installer starts the app from here, and a server
+    # that answers the network (and ffmpeg reading every video) must not run with administrator rights.
+    $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Stop-Install 'this PowerShell runs as administrator. Open a normal PowerShell window and run the command there.'
+    }
 
     $manifestUrl = if ($env:GOONSESH_MANIFEST) { $env:GOONSESH_MANIFEST } else { 'https://goonsesh.com/goonsesh-server.json' }
     try { $manifest = Invoke-RestMethod -Uri $manifestUrl -UseBasicParsing } catch { Stop-Install 'goonsesh.com did not answer.' }

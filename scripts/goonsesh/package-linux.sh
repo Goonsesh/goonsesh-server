@@ -129,8 +129,21 @@ Unattended-Upgrade::Origins-Pattern {
         "origin=Goonsesh,label=Goonsesh Server";
 };
 CONF
-  chmod 644 "$PKG/etc/apt/sources.list.d/goonsesh-server.sources" "$PKG/etc/apt/apt.conf.d/52goonsesh-server"
-  printf '%s\n' /etc/apt/sources.list.d/goonsesh-server.sources /etc/apt/apt.conf.d/52goonsesh-server > "$PKG/DEBIAN/conffiles"
+  # The source brings Goonsesh Server and nothing else: any other package it might carry (a newer
+  # sudo, a libc) gets priority 1, never installed by itself, whoever signed it (2026-12-01).
+  install -d "$PKG/etc/apt/preferences.d"
+  cat > "$PKG/etc/apt/preferences.d/goonsesh-server" <<'PREF'
+# Goonsesh's package source may bring Goonsesh Server and nothing else.
+Package: goonsesh-server
+Pin: release o=Goonsesh
+Pin-Priority: 500
+
+Package: *
+Pin: release o=Goonsesh
+Pin-Priority: 1
+PREF
+  chmod 644 "$PKG/etc/apt/sources.list.d/goonsesh-server.sources" "$PKG/etc/apt/apt.conf.d/52goonsesh-server" "$PKG/etc/apt/preferences.d/goonsesh-server"
+  printf '%s\n' /etc/apt/sources.list.d/goonsesh-server.sources /etc/apt/apt.conf.d/52goonsesh-server /etc/apt/preferences.d/goonsesh-server > "$PKG/DEBIAN/conffiles"
   echo "== package source: ${APT_URL%/} (this package updates itself)"
 else
   echo "== no package source in this package: every version is installed by hand"

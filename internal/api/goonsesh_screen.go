@@ -337,8 +337,9 @@ var goonseshPeerClient = &http.Client{
 
 var goonseshPeerAddress = struct {
 	sync.Mutex
-	good map[string]string // server id → the address that answered last
-}{good: map[string]string{}}
+	good    map[string]string    // server id → the address that answered last
+	checked map[string]time.Time // "server id address" → when that address said it is that server
+}{good: map[string]string{}, checked: map[string]time.Time{}}
 
 // goonseshPeerGet asks another computer of the member, trying the address that answered last first.
 func goonseshPeerGet(ctx context.Context, peer goonsesh.Peer, path string) ([]byte, int, error) {
@@ -357,6 +358,12 @@ func goonseshPeerGetFull(ctx context.Context, peer goonsesh.Peer, path string) (
 	}
 	var lastErr error
 	for _, base := range urls {
+		// The token goes only to that computer: a home address on another network (a hotel's
+		// 192.168.0.2) is somebody else, who must not collect a token to use through the relay.
+		if err := goonseshPeerIsAt(ctx, peer.ServerID, base); err != nil {
+			lastErr = err
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
 			lastErr = err
@@ -385,6 +392,41 @@ func goonseshPeerGetFull(ctx context.Context, peer goonsesh.Peer, path string) (
 		return data, resp.StatusCode, resp.Header, nil
 	}
 	return nil, 0, nil, lastErr
+}
+
+// goonseshPeerIsAt asks an address which server answers there (/goonsesh/identity, as the browser
+// does), before a token is sent to it. A confirmed address is asked again after a minute: a laptop
+// changes networks.
+func goonseshPeerIsAt(ctx context.Context, serverID, base string) error {
+	key := serverID + " " + base
+	goonseshPeerAddress.Lock()
+	at, ok := goonseshPeerAddress.checked[key]
+	goonseshPeerAddress.Unlock()
+	if ok && time.Since(at) < time.Minute {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+goonseshPrefix+"/identity", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := goonseshPeerClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var identity struct {
+		ServerID string `json:"serverId"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&identity) != nil ||
+		identity.ServerID == "" || identity.ServerID != serverID {
+		return fmt.Errorf("%s is not that computer", base)
+	}
+	goonseshPeerAddress.Lock()
+	goonseshPeerAddress.checked[key] = time.Now()
+	goonseshPeerAddress.Unlock()
+	return nil
 }
 
 // ---- the runner ----

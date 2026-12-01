@@ -194,18 +194,24 @@ func WatchSelfUpdate(ctx context.Context, stop func()) {
 			tried = mark
 		}
 		logger.Infof("[goonsesh] downloading Goonsesh Server %s", release.Version)
-		file, err := fetchPackage(ctx, address, sum, os.TempDir(), selfUpdateFileName())
+		dir, err := selfUpdateFolder()
 		if err != nil {
 			logger.Warnf("[goonsesh] the newer version was not installed: %v", err)
 			continue
 		}
+		file, err := fetchPackage(ctx, address, sum, dir, selfUpdateFileName())
+		if err != nil {
+			os.RemoveAll(dir)
+			logger.Warnf("[goonsesh] the newer version was not installed: %v", err)
+			continue
+		}
 		if watchedAt(time.Now()) { // somebody started a film during the download
-			os.Remove(file)
+			os.RemoveAll(dir)
 			tried = ""
 			continue
 		}
 		if err := startInstaller(file); err != nil {
-			os.Remove(file)
+			os.RemoveAll(dir)
 			logger.Warnf("[goonsesh] the newer version was not installed: %v", err)
 			continue
 		}
@@ -215,3 +221,17 @@ func WatchSelfUpdate(ctx context.Context, stop func()) {
 		return
 	}
 }
+
+// selfUpdateFolder is a new folder only this user can open, for one download. A fixed name in a
+// shared temp folder (/tmp on a Linux box with several users) could be made, and swapped after the
+// sha256 check, by another user (2026-12-01). The folders of earlier updates go first.
+func selfUpdateFolder() (string, error) {
+	if old, err := filepath.Glob(filepath.Join(os.TempDir(), selfUpdateFolderPrefix+"*")); err == nil {
+		for _, dir := range old {
+			_ = os.RemoveAll(dir) // another user's stays: not ours to remove
+		}
+	}
+	return os.MkdirTemp("", selfUpdateFolderPrefix)
+}
+
+const selfUpdateFolderPrefix = "goonsesh-server-update-"
