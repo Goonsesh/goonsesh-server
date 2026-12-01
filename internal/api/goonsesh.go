@@ -78,6 +78,11 @@ func (s *Server) goonseshHandler(stash http.Handler, agent *goonsesh.Agent) http
 		if goonseshNewSystemRedirect(w, r) {
 			return
 		}
+		// Stash's own pages: this computer only, never another site's page (goonsesh_stashguard.go).
+		if !goonseshStashAllowed(r) {
+			goonseshRefuseStash(w, r)
+			return
+		}
 		stash.ServeHTTP(w, r)
 	})
 }
