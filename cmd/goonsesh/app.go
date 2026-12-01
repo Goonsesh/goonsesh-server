@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	_ "embed"
 	"fmt"
 	"os"
@@ -79,7 +81,7 @@ func runApp(cfg *config.Config) {
 			ProgramName: "goonsesh-server",
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "com.goonsesh.server",
+			UniqueID: instanceID(),
 			// Opening the app again while it runs brings the window up.
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { showWindow() },
 		},
@@ -266,4 +268,17 @@ func screenSizes(app *application.App) []screen.Size {
 		}
 	}
 	return out
+}
+
+// instanceID is what makes a second start show the first one: one app per data folder. A run with a
+// data folder of its own (GOONSESH_DATA_DIR: a second library, a test) is an app of its own beside the
+// member's.
+func instanceID() string {
+	const id = "com.goonsesh.server"
+	dir := os.Getenv("GOONSESH_DATA_DIR")
+	if dir == "" {
+		return id
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
+	return id + "." + hex.EncodeToString(sum[:6])
 }

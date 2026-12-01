@@ -1,6 +1,9 @@
 package goonsesh
 
 import (
+	"context"
+	"errors"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -112,4 +115,36 @@ func (a *Agent) BeatNow() {
 	case a.beatWake <- struct{}{}:
 	default:
 	}
+}
+
+// Disconnect takes this server out of its member's account, from its own window (2026-12-01): goonsesh
+// forgets it (as when the member disconnects it on goonsesh.com), and this server forgets the pairing
+// and offers a new sign-in. The library on this computer stays as it is.
+func (a *Agent) Disconnect(ctx context.Context) error {
+	a.mu.RLock()
+	state := a.state
+	a.mu.RUnlock()
+	if state == nil {
+		return nil
+	}
+	ts := time.Now().Unix()
+	sig, err := DisconnectSignature(state.SigningKey, state.ServerID, ts)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	if err := a.call(ctx, "home_server_disconnect", map[string]any{"serverId": state.ServerID, "ts": ts, "sig": sig}, &result); err != nil {
+		return err
+	}
+	if err := os.Remove(a.opts.StatePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	a.mu.Lock()
+	a.state, a.fingerprints, a.peers, a.screenAllowed = nil, false, nil, false
+	a.mu.Unlock()
+	a.setTunnel(nil)
+	a.BeatNow() // the loop opens a new sign-in now
+	return nil
 }

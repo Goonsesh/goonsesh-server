@@ -26,6 +26,9 @@
   let screenState = null;   // the Screen settings (GET screen): fetched when the settings open
   let screenLoading = false;
   let wantSignIn = false;   // library step: the member wants another computer's library, which needs the account
+  let libFolders = null;    // the settings' library folders (GET libfolders), loaded when they open
+  let confirming = "";      // a button waiting for its second click: "disconnect" | "other:<id>" | "remove:<path>"
+  let confirmTimer = 0;
   let stopping = false;
 
   async function api(path, body) {
@@ -357,6 +360,10 @@
         : "This computer hashes your videos so goonsesh can find their clips and tags. Only the hashes are sent, never a video.");
 
     renderScreen();
+    renderLibrarySettings();
+    $("set-disconnect").textContent = confirming === "disconnect" ? "Disconnect?" : "Disconnect";
+    $("set-disconnect").classList.toggle("pill--danger", confirming === "disconnect");
+    $("set-disconnect-note").hidden = confirming !== "disconnect";
 
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
@@ -404,13 +411,98 @@
     await refresh();
   }
 
+  // ---- the settings' library: folders, or another computer's ----
+
+  async function loadLibFolders() {
+    try {
+      const data = await api("libfolders");
+      libFolders = data.library || [];
+    } catch (error) {
+      libFolders = null;
+    }
+    render();
+  }
+
+  // A button that does something lasting asks once more: the second click within a few seconds.
+  function confirmOnce(what, run) {
+    if (confirming === what) {
+      confirming = "";
+      clearTimeout(confirmTimer);
+      run();
+      return;
+    }
+    confirming = what;
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => { confirming = ""; render(); }, 5000);
+    render();
+  }
+
+  function renderLibrarySettings() {
+    const home = (state && state.home) || {};
+    const libraryOf = home.libraryOf || "";
+    $("set-library-of").hidden = !libraryOf;
+    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}. Add a folder to keep a library here too.`);
+
+    const folders = libraryOf ? [] : (libFolders || []);
+    const list = $("set-folders");
+    const key = folders.map((f) => `${f.path}|${f.missing ? 1 : 0}`).join(";") + `#${confirming}`;
+    if (list.dataset.key !== key) {
+      list.dataset.key = key;
+      list.replaceChildren(...folders.map((folder) => {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        span.textContent = folder.name || folder.path;
+        const small = document.createElement("small");
+        small.textContent = folder.missing ? `${folder.path} (not found)` : folder.path;
+        span.append(small);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        const asking = confirming === `remove:${folder.path}`;
+        remove.className = asking ? "pill pill--danger" : "pill";
+        remove.textContent = asking ? "Remove?" : "Remove";
+        remove.addEventListener("click", () => confirmOnce(`remove:${folder.path}`, async () => {
+          try {
+            await api("libfolders/delete", { path: folder.path });
+          } catch (error) {
+            text("set-error", error.message);
+            $("set-error").hidden = false;
+          }
+          loadLibFolders();
+          refresh();
+        }));
+        li.append(span, remove);
+        return li;
+      }));
+    }
+    text("set-add-folder", libraryOf ? "Use folders on this computer" : "Add a folder");
+
+    // Another computer of the member keeps a library: this one may use that one instead of its own.
+    const sc = screenState;
+    const others = ((sc && sc.sources) || []).filter((src) => src.library && !src.this);
+    const other = !libraryOf && others.length === 1 ? others[0] : null;
+    $("set-use-other").hidden = !other;
+    if (other) {
+      const what = `other:${other.id}`;
+      $("set-use-other").textContent = confirming === what ? "Use it?" : `Use ${other.name}'s library`;
+      $("set-use-other").classList.toggle("pill--danger", confirming === what);
+      $("set-use-other").dataset.id = other.id;
+      $("set-use-other-note").hidden = confirming !== what;
+      text("set-use-other-note", `This computer then scans no folders and uses ${other.name}'s library, in My Library and on this screen. Nothing on the disk is touched.`);
+    } else {
+      $("set-use-other-note").hidden = true;
+    }
+  }
+
   // ---- Screen: library photos as background and in the screen saver ----
   // Which photos, how often and from where is chosen on goonsesh.com's computer page, beside My
   // Library's other filters; the window only says what is on and opens that page.
 
+  let screenLoadedAt = 0;
+
   async function loadScreen() {
     if (screenLoading) return;
     screenLoading = true;
+    screenLoadedAt = Date.now();
     try {
       screenState = await api("screen");
     } catch (error) {
@@ -435,12 +527,28 @@
   // ---- folder picker -----------------------------------------------------
 
   const PICKER_PURPOSE = {
+    settings: "",
     folder: "",
     stash: "Choose the folder that holds Stash's config.yml. Where that is:",
     moved: "",
   };
 
+  // The one folder picker: in the setup's library step, or in the settings' library.
+  function placePicker(purpose) {
+    const home = purpose === "settings" ? $("set-picker-slot") : $("locate-stash").parentNode;
+    const picker = $("browser");
+    if (picker.parentNode !== home) {
+      if (purpose === "settings") home.append(picker);
+      else home.insertBefore(picker, $("locate-stash"));
+    }
+  }
+
+  function pickerError() {
+    return picking === "settings" ? "set-error" : "library-error";
+  }
+
   function openPicker(purpose, forFolder) {
+    placePicker(purpose);
     picking = purpose;
     pickingFor = forFolder || "";
     const hint = purpose === "moved" ? `Where is ${pickingFor} on this computer?` : PICKER_PURPOSE[purpose];
@@ -461,7 +569,7 @@
   async function browse(path) {
     try {
       const data = await api(`folders?path=${encodeURIComponent(path || "")}`);
-      $("library-error").hidden = true;
+      $(pickerError()).hidden = true;
       $("browser-input").value = "";
       browsing = data.path;
       // One line: a long path keeps its end — the folder you are in — and loses its start.
@@ -490,8 +598,8 @@
         return li;
       }));
     } catch (error) {
-      text("library-error", `Couldn't open that folder: ${error.message}`);
-      $("library-error").hidden = false;
+      text(pickerError(), `Couldn't open that folder: ${error.message}`);
+      $(pickerError()).hidden = false;
     }
   }
 
@@ -565,6 +673,18 @@
         $("library-error").hidden = false;
         return;
       }
+    } else if (picking === "settings") {
+      try {
+        await api("libfolders", { path: browsing, typed: true, photos: true });
+      } catch (error) {
+        text("set-error", error.message);
+        $("set-error").hidden = false;
+        return;
+      }
+      closePicker();
+      loadLibFolders();
+      refresh();
+      return;
     } else if (picking === "moved") {
       moved[pickingFor] = browsing;
     } else if (!folders.includes(browsing)) {
@@ -576,7 +696,10 @@
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     view = view === "settings" ? "home" : "settings";
-    if (view === "settings") loadScreen();
+    if (view === "settings") {
+      loadScreen();
+      loadLibFolders();
+    }
     render();
   });
   $("nav-back").addEventListener("click", () => {
@@ -613,6 +736,32 @@
   $("set-hashes").addEventListener("change", (event) => saveSetting({ fingerprintsPaused: !event.target.checked }, event.target));
   $("manage").addEventListener("click", () => openExternal("manage"));
   $("scr-open").addEventListener("click", () => openExternal("screen"));
+  $("set-add-folder").addEventListener("click", () => openPicker("settings"));
+  $("set-use-other").addEventListener("click", (event) => {
+    const id = event.currentTarget.dataset.id;
+    confirmOnce(`other:${id}`, async () => {
+      try {
+        await api("library", { libraryOf: id });
+      } catch (error) {
+        text("set-error", error.message);
+        $("set-error").hidden = false;
+      }
+      loadLibFolders();
+      refresh();
+    });
+  });
+  $("set-disconnect").addEventListener("click", () => confirmOnce("disconnect", async () => {
+    $("set-disconnect").disabled = true;
+    try {
+      await api("disconnect", {});
+      view = "home";
+    } catch (error) {
+      text("set-error", error.message);
+      $("set-error").hidden = false;
+    }
+    $("set-disconnect").disabled = false;
+    refresh();
+  }));
 
   // ---- polling -----------------------------------------------------------
 
@@ -622,6 +771,9 @@
     } catch (error) {
       state = state || null;
     }
+    // While the settings are open, the other computers and the screen are looked at again now and
+    // then: goonsesh names the member's other computers a moment after the settings opened.
+    if (view === "settings" && Date.now() - screenLoadedAt > 10000) loadScreen();
     // An answer this screen cannot draw must not leave it on its loading circle for good, with
     // nothing to press (2026-12-01): it says so, and the next poll tries again.
     try {

@@ -63,6 +63,12 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stop", goonseshHomeStop)
+		// The account and the library from the window, on this computer only (goonsesh_home.go).
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/disconnect", goonseshHomeDisconnect(agent))
+		r.With(goonseshAppOnly).Get(goonseshSetupPath+"/libfolders", goonseshFolders)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders", goonseshAddFolder)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/delete", goonseshRemoveFolder)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/library", goonseshHomeUseLibraryOf(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
 		// The window's "Screen" settings: the same as goonsesh.com's computer page (goonsesh_screen.go).
@@ -280,7 +286,8 @@ type setupFolder struct {
 func goonseshSetupFolders(w http.ResponseWriter, r *http.Request) {
 	// The folder picker belongs to the setup. Once the library is set up, folders are read with the
 	// owner's session only (goonsesh_folders.go), not by whoever is on the network.
-	if !config.GetInstance().IsNewSystem() {
+	// After setup only for the desktop app's window on this computer: it adds folders to the library.
+	if !config.GetInstance().IsNewSystem() && !(goonsesh.SetupOnThisComputerOnly() && requestIsLoopback(r)) {
 		writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "This server is already set up."})
 		return
 	}

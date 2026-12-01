@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/stashapp/stash/internal/goonsesh"
@@ -166,4 +167,69 @@ func (f *goonseshFingerprinter) setPaused(paused bool) error {
 	}
 	go f.kick()
 	return nil
+}
+
+// ---- the account and the library, from the window (2026-12-01) ----
+
+// goonseshAppOnly lets a request through only from the desktop app's own window on this computer,
+// once the server is set up: folders and the account are not changed by whoever is on the network
+// (a server without a window answers its setup screen on the home network).
+func goonseshAppOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !goonsesh.SetupOnThisComputerOnly() || !requestIsLoopback(r) || config.GetInstance().IsNewSystem() {
+			writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "Only in Goonsesh Server's window on this computer."})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// goonseshHomeDisconnect: POST /goonsesh/setup/disconnect — this computer leaves the member's account.
+func goonseshHomeDisconnect(agent *goonsesh.Agent) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		if err := agent.Disconnect(ctx); err != nil {
+			logger.Warnf("[goonsesh] disconnect: %v", err)
+			writeGoonseshJSON(w, http.StatusBadGateway, map[string]string{"error": "Couldn't reach goonsesh. Try again in a moment."})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]bool{"disconnected": true})
+	}
+}
+
+// goonseshHomeUseLibraryOf: POST /goonsesh/setup/library {"libraryOf": id} — this computer keeps no
+// library of its own any more and uses that computer's: its folders leave the library (nothing on the
+// disk is touched, and what it knew about the videos stays in its database), nothing is scanned here,
+// and its screen shows that computer's photos. Adding a folder again makes it a library again.
+func goonseshHomeUseLibraryOf(agent *goonsesh.Agent) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			LibraryOf string `json:"libraryOf"`
+		}
+		if err := readGoonseshBody(r, &in); err != nil || strings.TrimSpace(in.LibraryOf) == "" {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+			return
+		}
+		peer, ok := agent.Peer(in.LibraryOf)
+		if !ok || !peer.Library {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "That computer isn't connected to your account."})
+			return
+		}
+		mgr := manager.GetInstance()
+		goonseshBoard.stop(mgr)
+		cfg := config.GetInstance()
+		cfg.SetInterface(config.Stash, []*config.StashConfig{})
+		if err := cfg.Write(); err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the library folders."})
+			return
+		}
+		source := in.LibraryOf
+		if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
+			logger.Warnf("[goonsesh] library of %s: %v", peer.Name, err)
+		}
+		agent.BeatNow() // goonsesh learns at once that this computer keeps no library
+		logger.Infof("[goonsesh] this computer now uses the library of %s", peer.Name)
+		writeGoonseshJSON(w, http.StatusOK, map[string]any{"libraryOf": peer.Name})
+	}
 }

@@ -13,6 +13,8 @@ const (
 	vectorNow       = 1700000000
 	vectorToken     = "eyJleHAiOjE3MDAwMDM2MDAsInNpZCI6InNydl90ZXN0IiwidWlkIjoidWlkX3Rlc3QiLCJ2IjoxfQ.sy9RWsnRG2I4_tphJzh4PDCavLc27fvvxHxel47jO5c"
 	vectorHeartbeat = "ZqU2OAZp-P6nxRMXgVx49pZsTq57mVhFWSflknLMmB8"
+	// goonsesh's tests/test_homeserver.py VECTOR_DISCONNECT: same key, server and time.
+	vectorDisconnect = "a_Brib47uv7FaSgHLHUdG2IuRoRDwityo8mdRhUo6Kw"
 	// A video's footage fingerprint, the bytes "GSFP-test" of scene 42.
 	vectorFingerprint = "knW5i-Me3seAvszOcAmZiWYnk-fhI3AV3hisAaoX2ZQ"
 )
@@ -73,5 +75,15 @@ func TestHeartbeatSignatureMatchesTheSharedVector(t *testing.T) {
 	got, err := HeartbeatSignature(vectorKey, "srv_test", vectorNow)
 	if err != nil || got != vectorHeartbeat {
 		t.Fatalf("got %q (%v), want %q", got, err, vectorHeartbeat)
+	}
+}
+
+func TestDisconnectSignatureMatchesTheSharedVector(t *testing.T) {
+	got, err := DisconnectSignature(vectorKey, "srv_test", vectorNow)
+	if err != nil || got != vectorDisconnect {
+		t.Fatalf("got %q (%v), want %q", got, err, vectorDisconnect)
+	}
+	if heartbeat, _ := HeartbeatSignature(vectorKey, "srv_test", vectorNow); heartbeat == got {
+		t.Fatal("a heartbeat's signature must not be a disconnect's")
 	}
 }

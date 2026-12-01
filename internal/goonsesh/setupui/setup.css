@@ -344,3 +344,11 @@ h2 {
 .pill--primary { border-color: transparent; background: var(--accent); color: #ffffff; }
 .pill--primary:hover { background: var(--accent-hover); border-color: transparent; }
 .job-row .pill { margin-top: -3px; }
+
+/* The settings' library: its folders, and the buttons under them in one row. */
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+#set-folders:empty { display: none; }
+#set-folders small { overflow-wrap: anywhere; }
+.pill--danger { border-color: rgba(214, 53, 82, 0.4); color: var(--danger); }
+.pill--danger:hover { border-color: var(--danger); background: rgba(214, 53, 82, 0.08); }
+#set-picker-slot .picker { margin-top: 12px; }

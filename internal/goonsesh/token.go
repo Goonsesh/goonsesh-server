@@ -89,6 +89,16 @@ func HeartbeatSignature(signingKey, serverID string, ts int64) (string, error) {
 	return sign(key, fmt.Sprintf("heartbeat.%s.%d", serverID, ts)), nil
 }
 
+// DisconnectSignature signs a server's request to leave its member's account (Agent.Disconnect;
+// goonsesh's homeserver.disconnect_signature), over its own text: no heartbeat's signature can stand in.
+func DisconnectSignature(signingKey, serverID string, ts int64) (string, error) {
+	key, err := decodeKey(signingKey)
+	if err != nil {
+		return "", err
+	}
+	return sign(key, fmt.Sprintf("disconnect.%s.%d", serverID, ts)), nil
+}
+
 // LinksSignature signs a report of videos' source links (Agent.SendLinks) over the SHA-256 of the
 // payload text as it is sent (goonsesh's homeserver.links_signature): neither a heartbeat's nor a
 // fingerprint's signature can stand in for it.

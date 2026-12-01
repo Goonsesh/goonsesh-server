@@ -181,9 +181,23 @@
 
         <h2>Account</h2>
         <ul class="rows rows--pairs">
-          <li><span>Signed in as</span><b id="set-account"></b></li>
+          <li><span>Signed in as<small id="set-disconnect-note" hidden>This computer leaves your account. Its videos stay on it.</small></span><b id="set-account"></b>
+            <button type="button" class="pill" id="set-disconnect">Disconnect</button>
+          </li>
           <li><span>This computer</span><b id="set-computer"></b></li>
         </ul>
+
+        <div id="set-library">
+          <h2>Library</h2>
+          <p class="text dim" id="set-library-of" hidden></p>
+          <ul class="rows" id="set-folders"></ul>
+          <div id="set-picker-slot"></div>
+          <div class="row-actions">
+            <button type="button" class="pill" id="set-add-folder">Add a folder</button>
+            <button type="button" class="pill" id="set-use-other" hidden></button>
+          </div>
+          <p class="text dim" id="set-use-other-note" hidden></p>
+        </div>
 
         <h2>This computer</h2>
         <ul class="rows">
