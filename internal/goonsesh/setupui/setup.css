@@ -247,10 +247,11 @@ h1 {
 .brand .gear:hover { background: var(--fill); color: var(--text); }
 .brand:has(.gear:not([hidden])) { margin-bottom: 18px; }
 
+/* Section headings: goonsesh's eyebrow labels, Bebas Neue (titles stay Bricolage, text Space Grotesk). */
 h2 {
-  margin: 18px 0 6px;
-  font: 600 0.72rem/1.2 "Space Grotesk", sans-serif;
-  letter-spacing: 0.06em;
+  margin: 20px 0 6px;
+  font: 400 1rem/1.1 "Bebas Neue", "Space Grotesk", sans-serif;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--faint);
 }
@@ -323,3 +324,23 @@ h2 {
 .job-row .text { flex: 1; min-width: 0; }
 .job-row .btn { flex: none; margin-top: -4px; }
 .other-hint { margin-top: 16px; }
+
+/* A small button in its row, on the right: the web app's settings button (Settings.css .setBtn). */
+.pill {
+  appearance: none;
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 600 0.82rem/1 "Space Grotesk", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pill:hover { border-color: var(--accent); background: rgba(237, 62, 247, 0.08); }
+.pill:disabled { opacity: 0.5; cursor: default; }
+.pill--primary { border-color: transparent; background: var(--accent); color: #ffffff; }
+.pill--primary:hover { background: var(--accent-hover); border-color: transparent; }
+.job-row .pill { margin-top: -3px; }

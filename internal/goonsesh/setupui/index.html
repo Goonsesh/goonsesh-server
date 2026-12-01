@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="/goonsesh/setup/icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,800&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Bricolage+Grotesque:opsz,wght@12..96,800&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/goonsesh/setup/setup.css">
 </head>
 <body>
@@ -151,7 +151,7 @@
           <h2>Right now</h2>
           <div class="job-row">
             <p class="text" id="home-job"></p>
-            <button type="button" class="btn btn--secondary btn--small" id="home-stop" hidden>Stop</button>
+            <button type="button" class="pill" id="home-stop" hidden>Stop</button>
           </div>
           <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
         </div>
@@ -160,7 +160,7 @@
           <h2>Recognising your videos</h2>
           <div class="job-row">
             <p class="text" id="home-hashes-text"></p>
-            <button type="button" class="btn btn--secondary btn--small" id="home-hashes-pause">Pause</button>
+            <button type="button" class="pill" id="home-hashes-pause">Pause</button>
           </div>
           <div class="bar" id="home-hashes-bar-wrap"><div class="bar__fill" id="home-hashes-bar"></div></div>
         </div>
@@ -195,18 +195,17 @@
         <div id="set-screen" hidden>
           <h2>Screen</h2>
           <ul class="rows">
-            <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="btn btn--secondary btn--small" id="scr-open">Choose on goonsesh</button></li>
+            <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="pill" id="scr-open">Choose on goonsesh</button></li>
           </ul>
         </div>
 
         <h2>Version</h2>
         <ul class="rows">
-          <li><span><span id="set-version"></span><small id="set-update-note"></small></span></li>
+          <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
+            <button type="button" class="pill" id="set-check">Check</button>
+            <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>
+          </li>
         </ul>
-        <div class="set-buttons">
-          <button type="button" class="btn btn--secondary btn--small" id="set-check">Check for a newer version</button>
-          <button type="button" class="btn btn--primary btn--small" id="set-install" hidden>Install</button>
-        </div>
         <p class="error" id="set-error" hidden></p>
       </div>
     </section>

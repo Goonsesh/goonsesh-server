@@ -98,3 +98,5 @@ func wallpaperPath() string {
 
 // One background for every screen and desktop: nothing is left behind elsewhere.
 func scrubWallpaper(string) (int, error) { return 0, nil }
+
+func clearOverlay() {}

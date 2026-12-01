@@ -11,7 +11,7 @@ import (
 
 func TestScreenSettingsDefaults(t *testing.T) {
 	s := goonseshScreenSettings{}.normalized()
-	if s.WallpaperEveryMinutes != 15 || s.SaverEverySeconds != 60 || s.SaverIdleMinutes != 5 {
+	if s.WallpaperEveryMinutes != 15 || s.SaverEverySeconds != 8 || s.SaverIdleMinutes != 5 {
 		t.Fatalf("defaults: %+v", s)
 	}
 	if s.Photos.Orientation != "landscape" || s.Photos.Quality != "1080" {
@@ -21,7 +21,7 @@ func TestScreenSettingsDefaults(t *testing.T) {
 		Orientation: "sideways", Quality: "8k",
 		Performers: []goonseshRef{{ID: 3, Name: " Ann "}, {ID: 3, Name: "Ann"}, {ID: -1}},
 	}}.normalized()
-	if s.WallpaperEveryMinutes != 1440 || s.SaverEverySeconds != 5 {
+	if s.WallpaperEveryMinutes != 1440 || s.SaverEverySeconds != 3 {
 		t.Fatalf("clamped: %+v", s)
 	}
 	if s.Photos.Orientation != "landscape" || s.Photos.Quality != "1080" {
@@ -106,5 +106,16 @@ func TestKeepNewestKeepsTheCurrentPicture(t *testing.T) {
 		if names[i] != want[i] {
 			t.Fatalf("got %v, want %v", names, want)
 		}
+	}
+}
+
+func TestScreenSaverOldMinuteBecomesTheFastSlideshowOnce(t *testing.T) {
+	old := goonseshScreenSettings{SaverEverySeconds: 60}.normalized()
+	if old.SaverEverySeconds != 8 || old.Version != 2 {
+		t.Fatalf("settings from before: %+v", old)
+	}
+	chosen := goonseshScreenSettings{SaverEverySeconds: 60, Version: 2}.normalized()
+	if chosen.SaverEverySeconds != 60 {
+		t.Fatalf("a minute chosen since stays a minute: %+v", chosen)
 	}
 }

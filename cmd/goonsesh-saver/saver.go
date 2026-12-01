@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	defaultEvery = 60 * time.Second
-	minEvery     = 5 * time.Second
+	defaultEvery = 8 * time.Second
+	minEvery     = 3 * time.Second
 	maxEvery     = 3600 * time.Second
 
 	// What a screen shows while the folder has no photos (member facing: no dashes).
@@ -162,8 +162,8 @@ func ListPhotos(dir string) []string {
 	return out
 }
 
-// ReadSettings returns how long each photo stays: settings.json's everySeconds, 60 when the file or
-// the field is missing or unreadable, clamped to 5 to 3600 seconds.
+// ReadSettings returns how long each photo stays: settings.json's everySeconds, 8 when the file or
+// the field is missing or unreadable, clamped to 3 to 3600 seconds.
 func ReadSettings(dir string) time.Duration {
 	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	if err != nil {

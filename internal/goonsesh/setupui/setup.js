@@ -361,7 +361,7 @@
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
     $("set-check").disabled = checking;
-    $("set-check").textContent = checking ? "Checking…" : "Check for a newer version";
+    $("set-check").textContent = checking ? "Checking…" : "Check";
     let note = home.canSelfUpdate ? "Newer versions install themselves." : "";
     if (checked && !checked.reached) note = "goonsesh.com did not answer. Check your internet connection.";
     else if (checked && checked.installing) note = `Installing version ${update.version}. Goonsesh Server restarts in a moment.`;
@@ -369,7 +369,8 @@
     else if (checked) note = "This is the newest version.";
     text("set-update-note", note);
     $("set-install").hidden = !update || !!(checked && checked.installing);
-    $("set-install").textContent = home.canSelfUpdate ? `Install version ${update ? update.version : ""}` : "How to update";
+    $("set-install").textContent = home.canSelfUpdate ? "Install" : "How to update";
+    $("set-check").hidden = !!update && !(checked && checked.installing);
     show("settings");
   }
 

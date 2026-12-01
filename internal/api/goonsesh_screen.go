@@ -67,6 +67,8 @@ type goonseshScreenSettings struct {
 	Source     string               `json:"source"`
 	SourceName string               `json:"sourceName,omitempty"`
 	Photos     goonseshScreenPhotos `json:"photos"`
+	// 2: the screen saver changes every 8 seconds unless chosen (it was every minute).
+	Version int `json:"version"`
 }
 
 type goonseshScreenPhotos struct {
@@ -87,7 +89,13 @@ func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
 		return min(max(v, lo), hi)
 	}
 	s.WallpaperEveryMinutes = clamp(s.WallpaperEveryMinutes, 1, 1440, 15)
-	s.SaverEverySeconds = clamp(s.SaverEverySeconds, 5, 3600, 60)
+	// A fast slideshow (2026-12-01): every 8 seconds unless chosen; settings from before kept the old
+	// default of a minute, which goes to the new one once.
+	if s.Version < 2 && s.SaverEverySeconds == 60 {
+		s.SaverEverySeconds = 8
+	}
+	s.Version = 2
+	s.SaverEverySeconds = clamp(s.SaverEverySeconds, 3, 3600, 8)
 	s.SaverIdleMinutes = clamp(s.SaverIdleMinutes, 1, 120, 5)
 	switch s.Photos.Orientation {
 	case "landscape", "portrait", "any":
@@ -678,6 +686,8 @@ func (s *goonseshScreenRunner) putBackWallpaper() {
 	if len(screen.Screens()) == 0 {
 		return // not now: no screen (yet); the next start with one does it
 	}
+	// What this app draws itself goes first (macOS since 0.2.13).
+	screen.ClearOverlay()
 	// Only while one of this app's photos is still the background: a member who chose another
 	// background meanwhile keeps it.
 	if screen.ShowsOneFrom(s.wallpaperDir()) {

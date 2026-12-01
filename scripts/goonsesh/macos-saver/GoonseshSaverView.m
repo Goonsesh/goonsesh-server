@@ -23,10 +23,11 @@
 // Member-facing. House rule: no dashes of any kind in it.
 static NSString *const GSEmptyText = @"No photos yet. Open Goonsesh Server to choose them.";
 
-static const NSTimeInterval GSDefaultEvery = 60;      // settings.json missing or unreadable
-static const NSTimeInterval GSMinEvery = 5;
+static const NSTimeInterval GSDefaultEvery = 8;       // settings.json missing or unreadable
+static const NSTimeInterval GSMinEvery = 3;
 static const NSTimeInterval GSMaxEvery = 3600;
-static const NSTimeInterval GSFadeSeconds = 1.0;
+static const NSTimeInterval GSFadeSeconds = 1.6;      // the cross-fade between two photos
+static const CGFloat GSZoom = 1.12;                   // how far a photo drifts in (or out) while shown
 static const NSTimeInterval GSFrameSeconds = 0.25;    // how often animateOneFrame looks at the clock
 static const NSTimeInterval GSEmptyRetrySeconds = 3;  // an empty folder is looked at again this often
 static const int GSLoadAttempts = 5;                  // vanished or undecodable files skipped in a row
@@ -128,7 +129,7 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
   return self;
 }
 
-// settings.json's everySeconds, clamped to 5...3600; 60 when it is missing or unreadable.
+// settings.json's everySeconds, clamped to 3...3600; 8 when it is missing or unreadable.
 + (NSTimeInterval)everySecondsInFolder:(NSString *)folder {
   NSData *data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"settings.json"]];
   if (!data) return GSDefaultEvery;
@@ -211,6 +212,9 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
   NSUInteger _generation;    // loads started before the last stopAnimation are dropped
   CFTimeInterval _changeAt;  // CACurrentMediaTime() when the photo on screen is due to change
   CFTimeInterval _retryAt;   // when an empty folder is looked at again
+  NSTimer *_timer;           // this view's own clock (see startClock)
+  CALayer *_shown;           // the layer of the photo on screen
+  NSTimeInterval _every;     // how long a photo stays, as settings.json said at its change
 }
 
 - (instancetype)initWithFrame:(NSRect)frame isPreview:(BOOL)isPreview {
@@ -293,6 +297,10 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
 - (void)setFrameSize:(NSSize)size {
   [super setFrameSize:size];
   [self layoutMessage];
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (CALayer *photo in _photoView.layer.sublayers) photo.bounds = _photoView.layer.bounds;
+  [CATransaction commit];
 }
 
 // One small grey line, centred; it wraps in the small preview.
@@ -310,13 +318,38 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
 
 - (void)startAnimation {
   [super startAnimation];
+  [self startClock];
   [self tick];
 }
 
 - (void)stopAnimation {
   [super stopAnimation];
+  [_timer invalidate];
+  _timer = nil;
   _generation++;
   _loading = NO;
+}
+
+// Every screen runs its own clock, as soon as its view is in a window. legacyScreenSaver (macOS 14
+// and later) does not reliably start and drive the view of every screen: on a Mac with two screens
+// the second one stayed on its first frame, or black (2026-12-01).
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  if (self.window) {
+    [self startClock];
+  } else {
+    [_timer invalidate];
+    _timer = nil;
+  }
+}
+
+- (void)startClock {
+  if (_timer) return;
+  __weak GoonseshSaverView *weakSelf = self;
+  _timer = [NSTimer timerWithTimeInterval:GSFrameSeconds repeats:YES block:^(NSTimer *timer) {
+    [weakSelf tick];
+  }];
+  [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
 }
 
 - (void)animateOneFrame {
@@ -336,10 +369,11 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
       [self load];
       return;
     }
+    _every = [GoonseshSaverDeck everySecondsInFolder:_folder];
     [self showImage:_nextImage path:_nextPath];
     _nextImage = nil;
     _nextPath = nil;
-    _changeAt = now + [GoonseshSaverDeck everySecondsInFolder:_folder];
+    _changeAt = now + _every;
     [self load];  // the one after it, now, so it is ready in time
     return;
   }
@@ -355,7 +389,8 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
   CGFloat scale = self.window.backingScaleFactor;
   if (scale <= 0) scale = NSScreen.mainScreen.backingScaleFactor;
   if (scale <= 0) scale = 2;
-  return CGSizeMake(NSWidth(self.bounds) * scale, NSHeight(self.bounds) * scale);
+  // A little larger than the screen: the photo drifts in by GSZoom while it is shown.
+  return CGSizeMake(NSWidth(self.bounds) * scale * GSZoom, NSHeight(self.bounds) * scale * GSZoom);
 }
 
 // Picks the next photo and decodes it, off the main thread.
@@ -395,33 +430,73 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
   if (self.isAnimating) [self tick];
 }
 
-- (void)crossfade:(void (^)(CALayer *layer))change {
-  CALayer *layer = _photoView.layer;
-  [CATransaction begin];
-  CATransition *fade = [CATransition animation];
-  fade.type = kCATransitionFade;
-  fade.duration = GSFadeSeconds;
-  [layer addAnimation:fade forKey:kCATransition];
-  change(layer);
-  [CATransaction commit];
-}
-
+// A photo comes in over the one before (a soft cross-fade) and drifts slowly while it is shown: in
+// or out, towards a corner picked at random. Two layers at most; the old one goes once the new one
+// has faded in.
 - (void)showImage:(id)image path:(NSString *)path {
   _currentPath = path;
   _showingMessage = NO;
   _message.hidden = YES;
-  [self crossfade:^(CALayer *layer) {
-    layer.contents = image;
-  }];
+  CALayer *host = _photoView.layer;
+  CALayer *photo = [CALayer layer];
+  photo.frame = host.bounds;
+  photo.contentsGravity = kCAGravityResizeAspectFill;
+  photo.contents = image;
+
+  NSTimeInterval life = MAX(_every, GSMinEvery) + 2 * GSFadeSeconds;
+  CGFloat dx = (arc4random_uniform(2) ? 1 : -1) * NSWidth(host.bounds) * 0.025;
+  CGFloat dy = (arc4random_uniform(2) ? 1 : -1) * NSHeight(host.bounds) * 0.025;
+  CATransform3D wide = CATransform3DIdentity;
+  CATransform3D close = CATransform3DTranslate(CATransform3DMakeScale(GSZoom, GSZoom, 1), dx, dy, 0);
+  BOOL zoomIn = arc4random_uniform(2) == 0;
+  CABasicAnimation *drift = [CABasicAnimation animationWithKeyPath:@"transform"];
+  drift.fromValue = [NSValue valueWithCATransform3D:zoomIn ? wide : close];
+  drift.toValue = [NSValue valueWithCATransform3D:zoomIn ? close : wide];
+  drift.duration = life;
+  drift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+  photo.transform = zoomIn ? close : wide;
+
+  CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+  fade.fromValue = @0;
+  fade.toValue = @1;
+  fade.duration = GSFadeSeconds;
+  fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [host addSublayer:photo];
+  [photo addAnimation:drift forKey:@"drift"];
+  [photo addAnimation:fade forKey:@"fade"];
+  [CATransaction commit];
+
+  CALayer *before = _shown;
+  _shown = photo;
+  if (before) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((GSFadeSeconds + 0.1) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     [before removeFromSuperlayer];
+                   });
+  }
 }
 
 - (void)showMessage {
   if (_showingMessage) return;
   _showingMessage = YES;
   _currentPath = nil;
-  [self crossfade:^(CALayer *layer) {
-    layer.contents = nil;
-  }];
+  CALayer *before = _shown;
+  _shown = nil;
+  [CATransaction begin];
+  CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+  fade.fromValue = @1;
+  fade.toValue = @0;
+  fade.duration = GSFadeSeconds;
+  before.opacity = 0;
+  [before addAnimation:fade forKey:@"fade"];
+  [CATransaction commit];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((GSFadeSeconds + 0.1) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   [before removeFromSuperlayer];
+                 });
   _message.hidden = NO;
 }
 

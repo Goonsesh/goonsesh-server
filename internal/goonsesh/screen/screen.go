@@ -186,6 +186,10 @@ func ScrubWallpaper(dir string) (int, error) {
 	return scrubWallpaper(abs)
 }
 
+// ClearOverlay takes away what this app draws itself as the background (macOS: its windows on
+// every screen); the system's own background shows again.
+func ClearOverlay() { clearOverlay() }
+
 // RestoreWallpaper puts a saved background back.
 func RestoreWallpaper(saved *Saved) error {
 	if saved == nil || len(saved.Values) == 0 {

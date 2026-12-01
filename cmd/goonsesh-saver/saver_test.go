@@ -98,16 +98,16 @@ func TestReadSettings(t *testing.T) {
 		body string // "" = no file
 		want time.Duration
 	}{
-		{"", 60 * time.Second},
+		{"", 8 * time.Second},
 		{`{"everySeconds": 10, "version": 1}`, 10 * time.Second},
-		{`{"everySeconds": 1}`, 5 * time.Second},
-		{`{"everySeconds": 0}`, 5 * time.Second},
-		{`{"everySeconds": -3}`, 5 * time.Second},
+		{`{"everySeconds": 1}`, 3 * time.Second},
+		{`{"everySeconds": 0}`, 3 * time.Second},
+		{`{"everySeconds": -3}`, 3 * time.Second},
 		{`{"everySeconds": 99999}`, 3600 * time.Second},
 		{`{"everySeconds": 7.5}`, 7500 * time.Millisecond},
-		{`{"version": 1}`, 60 * time.Second},
-		{`{"everySeconds": "ten"}`, 60 * time.Second},
-		{`not json`, 60 * time.Second},
+		{`{"version": 1}`, 8 * time.Second},
+		{`{"everySeconds": "ten"}`, 8 * time.Second},
+		{`not json`, 8 * time.Second},
 	}
 	for _, c := range cases {
 		dir := t.TempDir()
