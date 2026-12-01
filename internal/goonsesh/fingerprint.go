@@ -7,9 +7,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	stashExec "github.com/stashapp/stash/pkg/exec"
 	"io"
 	"math"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"sort"
@@ -451,7 +451,7 @@ func picturesTimed(ctx context.Context, ffmpeg, path string, before []string, fi
 	args = append(args, "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filters)
 	args = append(args, after...)
 	args = append(args, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "pgm", "-")
-	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd := stashExec.CommandContext(ctx, ffmpeg, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

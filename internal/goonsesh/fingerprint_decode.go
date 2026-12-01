@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	stashExec "github.com/stashapp/stash/pkg/exec"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -123,7 +123,7 @@ const fpPlanGivenUp = 3
 func hardwareOf(ctx context.Context, ffmpeg string) map[string]bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-hwaccels").Output()
+	out, err := stashExec.CommandContext(ctx, ffmpeg, "-hide_banner", "-hwaccels").Output()
 	known := map[string]bool{}
 	if err != nil {
 		return known
