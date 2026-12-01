@@ -132,7 +132,7 @@
     if (stash) {
       const parts = [stash.location];
       if (stash.scenes >= 0) parts.push(plural(stash.scenes, "scene", "scenes"));
-      parts.push(plural(stash.folders.length, "folder", "folders"));
+      parts.push(plural((stash.folders || []).length, "folder", "folders"));
       text("stash-meta", parts.join(" · "));
       renderMoved(stash);
     }
@@ -158,7 +158,7 @@
   // A Stash folder that is not on this computer under its name (Stash in a container, a drive that
   // is called something else here): the member says where it is, or leaves it out.
   function renderMoved(stash) {
-    const missing = stash.folders.filter((folder) => folder.missing);
+    const missing = (stash.folders || []).filter((folder) => folder.missing);
     $("stash-moved").hidden = missing.length === 0;
     $("stash-missing").replaceChildren(...missing.map((folder) => {
       const li = document.createElement("li");
@@ -182,7 +182,7 @@
       li.append(span, choose, skip);
       return li;
     }));
-    const kept = stash.folders.filter((folder) => !folder.missing || moved[folder.path]).length;
+    const kept = (stash.folders || []).filter((folder) => !folder.missing || moved[folder.path]).length;
     $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || kept === 0;
   }
 
@@ -441,14 +441,14 @@
       $("browser-up").dataset.parent = data.parent || "";
       $("browser-choose").disabled = !data.path;
       const list = $("browser-list");
-      if (!data.folders.length) {
+      if (!(data.folders || []).length) {
         const empty = document.createElement("li");
         empty.className = "picker__empty";
         empty.textContent = "No folders in here.";
         list.replaceChildren(empty);
         return;
       }
-      list.replaceChildren(...data.folders.map((folder) => {
+      list.replaceChildren(...(data.folders || []).map((folder) => {
         const li = document.createElement("li");
         const button = document.createElement("button");
         button.type = "button";
@@ -570,7 +570,16 @@
     } catch (error) {
       state = state || null;
     }
-    render();
+    // An answer this screen cannot draw must not leave it on its loading circle for good, with
+    // nothing to press (2026-12-01): it says so, and the next poll tries again.
+    try {
+      render();
+      $("load-error").hidden = true;
+    } catch (error) {
+      console.error(error);
+      show("loading");
+      $("load-error").hidden = false;
+    }
   }
 
   refresh();

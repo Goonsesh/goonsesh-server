@@ -143,11 +143,18 @@ func plainYAML(value interface{}) interface{} {
 // FindStashInstall returns the first Stash install with a readable config and database, or nil.
 func FindStashInstall() *StashInstall {
 	for _, candidate := range stashConfigCandidates() {
-		if install, err := readStashInstall(candidate); err == nil {
+		if install, err := readStashInstall(candidate); err == nil && !install.Empty() {
 			return install
 		}
 	}
 	return nil
+}
+
+// Empty: a Stash that was installed and never given a folder or a scene. Offering to bring it over
+// would bring nothing; the member chooses their folders instead. (One they point at by hand is still
+// taken: they asked for it.)
+func (s *StashInstall) Empty() bool {
+	return len(s.Folders) == 0 && s.Scenes <= 0
 }
 
 func readStashInstall(configFile string) (*StashInstall, error) {
@@ -193,6 +200,9 @@ func readStashInstall(configFile string) (*StashInstall, error) {
 		BlobsInDatabase: strings.EqualFold(fmt.Sprint(cfg["blobs_storage"]), "DATABASE"),
 		Scenes:          -1,
 		Settings:        map[string]interface{}{},
+		// A list, also when the config names no folder: the setup window read null as one and
+		// stopped (Windows, 2026-12-01: an empty Stash in ~/.stash left it on its loading circle).
+		Folders: []StashFolder{},
 	}
 	for _, key := range stashSettingsKept {
 		if value, ok := cfg[key]; ok && value != nil {

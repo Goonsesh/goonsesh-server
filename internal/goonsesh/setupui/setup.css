@@ -289,3 +289,5 @@ h2 {
 .switch:checked { background: var(--accent); }
 .switch:checked::after { transform: translateX(16px); }
 .switch:disabled { opacity: 0.4; cursor: default; }
+
+.load-error { margin: 20px 0 0; text-align: center; }
