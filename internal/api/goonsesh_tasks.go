@@ -89,6 +89,12 @@ type goonseshTaskBoard struct {
 	generated   *goonseshGenerated
 	generatedAt time.Time
 	counting    bool
+
+	// Stopped by the member (the app window's Stop): the run ends at once, nothing queued runs, and
+	// "Scan now" or the next automatic scan starts again.
+	stopping  bool
+	cancel    context.CancelFunc
+	stoppedAt time.Time
 }
 
 var goonseshBoard = &goonseshTaskBoard{
@@ -273,9 +279,42 @@ func (b *goonseshTaskBoard) startPipeline(mgr *manager.Manager, paths ...string)
 		return false
 	}
 	b.running = true
+	b.stopping = false
+	b.stoppedAt = time.Time{}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
 	b.mu.Unlock()
-	go b.runPipeline(mgr, paths)
+	go b.runPipeline(ctx, mgr, paths)
 	return true
+}
+
+// stop ends the run that is going on: the Stash job of the step it is in is cancelled, the steps
+// after it are not started, and what was queued is dropped. False when nothing ran.
+func (b *goonseshTaskBoard) stop(mgr *manager.Manager) bool {
+	b.mu.Lock()
+	running := b.running
+	if running {
+		b.stopping = true
+		b.queued = nil
+		b.stoppedAt = time.Now()
+		if b.cancel != nil {
+			b.cancel()
+		}
+	}
+	b.mu.Unlock()
+	if running {
+		// Every job of Stash's queue: the step running now and any it queued (a scan queues its
+		// generate tasks as jobs of their own).
+		mgr.JobManager.CancelAll()
+		logger.Infof("[goonsesh] the library's work was stopped in the app window")
+	}
+	return running
+}
+
+func (b *goonseshTaskBoard) isStopping() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stopping
 }
 
 // queue keeps a request for after the current run, once (b.mu held).
@@ -291,6 +330,9 @@ func (b *goonseshTaskBoard) queue(paths []string) {
 
 // runOwnStep is a step of the server's own (not a Stash job), with its progress on the board.
 func (b *goonseshTaskBoard) runOwnStep(kind, description string, run func(progress func(float64)) bool) bool {
+	if b.isStopping() {
+		return false
+	}
 	task := b.add(kind, description, 0)
 	ok := run(func(p float64) { b.progress(task, p) })
 	b.finish(task, ok)
@@ -298,6 +340,9 @@ func (b *goonseshTaskBoard) runOwnStep(kind, description string, run func(progre
 }
 
 func (b *goonseshTaskBoard) runStep(mgr *manager.Manager, kind, description string, start func() (int, error)) bool {
+	if b.isStopping() {
+		return false
+	}
 	task := b.add(kind, description, 0)
 	id, err := start()
 	if err != nil {
@@ -311,12 +356,16 @@ func (b *goonseshTaskBoard) runStep(mgr *manager.Manager, kind, description stri
 	return ok
 }
 
-func (b *goonseshTaskBoard) runPipeline(mgr *manager.Manager, paths []string) {
+func (b *goonseshTaskBoard) runPipeline(ctx context.Context, mgr *manager.Manager, paths []string) {
 	for {
-		b.runPipelineOnce(mgr, paths)
+		b.runPipelineOnce(ctx, mgr, paths)
 		b.mu.Lock()
-		if len(b.queued) == 0 {
-			b.running = false
+		if len(b.queued) == 0 || b.stopping {
+			b.running, b.stopping, b.queued = false, false, nil
+			if b.cancel != nil {
+				b.cancel()
+				b.cancel = nil
+			}
 			b.mu.Unlock()
 			return
 		}
@@ -327,7 +376,7 @@ func (b *goonseshTaskBoard) runPipeline(mgr *manager.Manager, paths []string) {
 
 // runPipelineOnce: scan (the folders, or everything), fill videos in from metadata files, generate,
 // and — on a whole-library run — clean.
-func (b *goonseshTaskBoard) runPipelineOnce(mgr *manager.Manager, paths []string) {
+func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Manager, paths []string) {
 	whole := len(paths) == 0
 	defer func() {
 		b.mu.Lock()
@@ -340,7 +389,6 @@ func (b *goonseshTaskBoard) runPipelineOnce(mgr *manager.Manager, paths []string
 		b.generatedAt = time.Time{} // count again
 		b.mu.Unlock()
 	}()
-	ctx := context.Background()
 	roots := paths
 	if whole {
 		roots = goonseshCleanRoots(config.GetInstance().GetStashPaths().Paths())
@@ -391,6 +439,9 @@ func (b *goonseshTaskBoard) runPipelineOnce(mgr *manager.Manager, paths []string
 			goonseshAutoCovers(ctx, mgr.Repository, due, progress)
 			return true
 		})
+	}
+	if b.isStopping() {
+		return
 	}
 	// New videos' footage fingerprints for goonsesh, in the background (goonsesh_fingerprints.go).
 	defer goonseshFingerprints.kick()

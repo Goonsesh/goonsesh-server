@@ -13,6 +13,9 @@
 <body>
   <main class="wizard">
     <header class="brand">
+      <button type="button" class="back" id="nav-back" aria-label="Back" title="Back" hidden>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <img src="/goonsesh/setup/logo.png" alt="Goonsesh" class="brand__logo">
       <span class="brand__product">Server</span>
       <button type="button" class="gear" id="open-settings" aria-label="Settings" title="Settings" hidden>
@@ -28,10 +31,15 @@
     <section class="screen" data-screen="connect" hidden>
       <form class="screen__form" id="signin-form" novalidate>
         <div class="screen__body">
-          <h1>Sign in with goonsesh</h1>
+          <h1 id="connect-title">Sign in with goonsesh</h1>
           <p class="text dim" id="connect-text">Your videos stay on this computer. goonsesh opens in your browser: sign in there and click Connect.</p>
           <p class="text dim" id="connect-waiting" hidden>Sign in in your browser and click Connect. This window moves on by itself.</p>
           <p class="error" id="connect-error" hidden></p>
+          <div id="connect-job" hidden>
+            <h2>Meanwhile</h2>
+            <p class="text" id="connect-job-text"></p>
+            <div class="bar" id="connect-job-bar-wrap"><div class="bar__fill" id="connect-job-bar"></div></div>
+          </div>
         </div>
         <div class="actions">
           <button type="submit" class="btn btn--primary" id="signin">Sign in</button>
@@ -97,6 +105,7 @@
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
+        <p class="text dim other-hint" id="other-signin" hidden>Is your library on another computer you connected? <button type="button" class="link" id="other-signin-go">Sign in to use it</button></p>
         <p class="error" id="library-error" hidden></p>
       </div>
       <div class="actions" id="choice-actions" hidden>
@@ -140,13 +149,19 @@
 
         <div id="home-now">
           <h2>Right now</h2>
-          <p class="text" id="home-job"></p>
+          <div class="job-row">
+            <p class="text" id="home-job"></p>
+            <button type="button" class="btn btn--secondary btn--small" id="home-stop" hidden>Stop</button>
+          </div>
           <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
         </div>
 
         <div id="home-hashes" hidden>
           <h2>Recognising your videos</h2>
-          <p class="text" id="home-hashes-text"></p>
+          <div class="job-row">
+            <p class="text" id="home-hashes-text"></p>
+            <button type="button" class="btn btn--secondary btn--small" id="home-hashes-pause">Pause</button>
+          </div>
           <div class="bar" id="home-hashes-bar-wrap"><div class="bar__fill" id="home-hashes-bar"></div></div>
         </div>
         <p class="text dim" id="premium-note" hidden>Watching from anywhere on goonsesh.com is part of Premium.</p>
@@ -162,7 +177,6 @@
 
     <section class="screen" data-screen="settings" hidden>
       <div class="screen__body">
-        <button type="button" class="link link--back" id="close-settings">‹ Back</button>
         <h1>Settings</h1>
 
         <h2>Account</h2>

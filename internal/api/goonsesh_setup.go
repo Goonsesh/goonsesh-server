@@ -62,6 +62,7 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/finish", s.goonseshSetupFinish(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stop", goonseshHomeStop)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
 		// The window's "Screen" settings: the same as goonsesh.com's computer page (goonsesh_screen.go).
@@ -486,10 +487,8 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 			writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
 			return
 		}
-		if !agent.Status().Paired {
-			writeGoonseshJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Sign in with goonsesh first."})
-			return
-		}
+		// The library comes first (2026-12-01): folders or Stash need no account, and the scan runs
+		// while the member signs in. Only another computer's library needs it: goonsesh says which.
 		var in setupFinishInput
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
@@ -497,6 +496,10 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 		}
 
 		if in.Mode == "other" {
+			if !agent.Status().Paired {
+				writeGoonseshJSON(w, http.StatusPreconditionFailed, map[string]string{"error": "Sign in with goonsesh first."})
+				return
+			}
 			if peer, ok := agent.Peer(in.LibraryOf); !ok || !peer.Library {
 				writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "That computer isn't connected to your account any more."})
 				return

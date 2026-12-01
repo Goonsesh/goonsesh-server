@@ -73,6 +73,9 @@ type goonseshFingerprinter struct {
 	links   map[int]string    // scene id → the digest of the source links goonsesh has
 	failed  map[int]time.Time // scene id → when it could not be read
 	running bool
+	// Ends the round that is running: pausing in the app window stops the ffmpeg reading a video
+	// now, not after it (an hour of 4K).
+	cancelRound context.CancelFunc
 	// The source links: one report at a time, and when the last one was.
 	reporting  bool
 	reportedAt time.Time
@@ -134,14 +137,18 @@ func (f *goonseshFingerprinter) kick() {
 		return
 	}
 	f.running = true
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancelRound = cancel
 	f.mu.Unlock()
 	go func() {
 		defer func() {
 			f.mu.Lock()
 			f.running = false
+			f.cancelRound = nil
 			f.mu.Unlock()
+			cancel()
 		}()
-		f.round(context.Background())
+		f.round(ctx)
 	}()
 }
 

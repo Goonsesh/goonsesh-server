@@ -25,6 +25,8 @@
   let checking = false;
   let screenState = null;   // the Screen settings (GET screen): fetched when the settings open
   let screenLoading = false;
+  let wantSignIn = false;   // library step: the member wants another computer's library, which needs the account
+  let stopping = false;
 
   async function api(path, body) {
     const init = body === undefined
@@ -85,29 +87,49 @@
     text("version", version ? `· ${version}` : "");
 
     $("open-settings").hidden = true;
-    if (!state.connected) {
-      $("connect-text").hidden = waitingForBrowser;
-      $("connect-waiting").hidden = !waitingForBrowser;
-      $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
-      $("signin").disabled = !state.connectURL;
-      const failing = !!state.agentError && !state.connectURL;
-      if (failing) {
-        $("connect-error").hidden = false;
-        $("connect-error").textContent = AGENT_ERRORS[state.agentErrorKind] || AGENT_ERRORS.unavailable;
-      }
-      return show("connect");
-    }
-
+    $("nav-back").hidden = true;
+    // The library comes first (2026-12-01): folders or Stash need no account, and its scan runs
+    // while the member connects it. Only another computer's library needs the account first.
     if (!state.setupDone || finishing) {
       if (state.job || finishing) return renderWorking();
+      if (wantSignIn && !state.connected) {
+        $("nav-back").hidden = false;
+        return renderConnect(false);
+      }
+      wantSignIn = false;
       return renderLibrary();
     }
+    if (!state.connected) return renderConnect(true);
 
     $("open-settings").hidden = false;
+    $("nav-back").hidden = view !== "settings";
     return view === "settings" ? renderSettings() : renderHome();
   }
 
+  // Signing in: before the library (for another computer's) or after it, with its scan beside.
+  function renderConnect(afterSetup) {
+    text("connect-title", afterSetup ? "Connect to goonsesh" : "Sign in with goonsesh");
+    text("connect-text", afterSetup
+      ? "Your library is set up on this computer. Sign in with goonsesh to see it in My Library: goonsesh opens in your browser, sign in there and click Connect."
+      : "Your videos stay on this computer. goonsesh opens in your browser: sign in there and click Connect.");
+    $("connect-text").hidden = waitingForBrowser;
+    $("connect-waiting").hidden = !waitingForBrowser;
+    $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
+    $("signin").disabled = !state.connectURL;
+    const failing = !!state.agentError && !state.connectURL;
+    $("connect-error").hidden = !failing;
+    if (failing) $("connect-error").textContent = AGENT_ERRORS[state.agentErrorKind] || AGENT_ERRORS.unavailable;
+    const job = afterSetup ? state.job : null;
+    $("connect-job").hidden = !job;
+    if (job) {
+      text("connect-job-text", job.description);
+      bar("connect-job-bar", job.progress >= 0 ? job.progress : 0.04);
+    }
+    return show("connect");
+  }
+
   function renderLibrary() {
+    $("signed-in").hidden = !state.connected;
     text("signed-in", state.ownerName ? `✓ Signed in as @${state.ownerName}` : "✓ Signed in");
     const stash = state.stash;
     // A Stash that was found is offered at once. Without one the member is asked first: the way to
@@ -118,6 +140,8 @@
     // Another computer of the member keeps a library: this one may use it instead of its own.
     const others = state.otherLibraries || [];
     $("other-offer").hidden = others.length === 0 || mode === "fresh" || locating;
+    // Not signed in yet: which other computers there are is goonsesh's to say.
+    $("other-signin").hidden = state.connected || mode === "fresh" || locating;
     renderOtherLibraries(others);
     $("library-choice").hidden = mode !== "" || locating;
     $("choice-actions").hidden = mode !== "" || locating;
@@ -279,7 +303,12 @@
       : home.nextScanAt ? `Next ${relative(home.nextScanAt)}` : "");
 
     const job = state.job;
-    text("home-job", job ? job.description : "Nothing to do. New videos are picked up with the next scan.");
+    text("home-job", job ? job.description
+      : home.stoppedAt ? "Stopped. Scan now starts it again."
+      : "Nothing to do. New videos are picked up with the next scan.");
+    $("home-stop").hidden = !job || !home.working;
+    $("home-stop").disabled = stopping;
+    $("home-stop").textContent = stopping ? "Stopping…" : "Stop";
     bar("home-job-bar", job ? (job.progress >= 0 ? job.progress : 0.04) : null);
     $("scan-now").disabled = !!job;
     $("scan-now").textContent = job ? "Working…" : "Scan now";
@@ -287,6 +316,8 @@
     // Hashing for goonsesh: only said while goonsesh asks for it.
     const hashes = home.fingerprints;
     $("home-hashes").hidden = !home.fingerprintsWanted || !hashes || !!libraryOf;
+    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
+    $("home-hashes-pause").hidden = !!(hashes && hashes.total > 0 && hashes.done >= hashes.total && !home.fingerprintsPaused);
     $("home-now").hidden = !!libraryOf;
     if (hashes) {
       const done = hashes.total > 0 && hashes.done >= hashes.total;
@@ -547,7 +578,27 @@
     if (view === "settings") loadScreen();
     render();
   });
-  $("close-settings").addEventListener("click", () => { view = "home"; render(); });
+  $("nav-back").addEventListener("click", () => {
+    if (wantSignIn && state && !state.setupDone) {
+      wantSignIn = false;
+      waitingForBrowser = false;
+    } else {
+      view = "home";
+    }
+    render();
+  });
+  $("other-signin-go").addEventListener("click", () => { wantSignIn = true; render(); });
+  $("home-stop").addEventListener("click", async () => {
+    stopping = true;
+    render();
+    await api("stop", {}).catch(() => null);
+    stopping = false;
+    refresh();
+  });
+  $("home-hashes-pause").addEventListener("click", () => {
+    const paused = !!(state && state.home && state.home.fingerprintsPaused);
+    saveSetting({ fingerprintsPaused: !paused });
+  });
   $("scan-now").addEventListener("click", async () => {
     $("scan-now").disabled = true;
     await api("scan", {}).catch(() => null);

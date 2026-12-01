@@ -22,6 +22,7 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 	board := goonseshBoard
 	board.mu.Lock()
 	last, next, every, auto := board.lastScan, board.nextScan, board.every, board.autoScanning()
+	stoppedAt, running := board.stoppedAt, board.running
 	board.mu.Unlock()
 	out := map[string]any{
 		"folders":          len(config.GetInstance().GetStashPaths().Paths()),
@@ -29,7 +30,10 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"nextScanAt":       goonseshTime(next),
 		"scanEveryMinutes": int(every / time.Minute),
 		"autoScan":         auto,
-		"problems":         goonseshProblems(mgr),
+		// Stopped in this window: said until the next run starts.
+		"stoppedAt": goonseshTime(stoppedAt),
+		"working":   running,
+		"problems":  goonseshProblems(mgr),
 		// Hashing for goonsesh: what goonsesh asks for (the switch on goonsesh.com's computer page),
 		// whether this computer holds it back, and how far it is.
 		"fingerprintsWanted": agent.SharesFingerprints(),
@@ -69,6 +73,13 @@ func goonseshHomeUpdate(agent *goonsesh.Agent) http.HandlerFunc {
 		}
 		writeGoonseshJSON(w, http.StatusOK, out)
 	}
+}
+
+// goonseshHomeStop: POST /goonsesh/setup/stop — stop what the library is doing (scan, preparing
+// videos, looking them up, clean-up). "Scan now" starts it again.
+func goonseshHomeStop(w http.ResponseWriter, r *http.Request) {
+	stopped := goonseshBoard.stop(manager.GetInstance())
+	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
 }
 
 // goonseshHomeSettings: POST /goonsesh/setup/settings — any of the window's switches.
@@ -140,7 +151,15 @@ func (f *goonseshFingerprinter) setPaused(paused bool) error {
 		return nil
 	}
 	if paused {
-		return os.WriteFile(path, []byte("1\n"), 0o600)
+		if err := os.WriteFile(path, []byte("1\n"), 0o600); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		if f.cancelRound != nil {
+			f.cancelRound()
+		}
+		f.mu.Unlock()
+		return nil
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
