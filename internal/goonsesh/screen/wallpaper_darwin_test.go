@@ -80,3 +80,33 @@ func TestScrubWithoutAStoreIsNoError(t *testing.T) {
 		t.Fatal("a missing store should say so to the caller (scrubWallpaper checks it exists first)")
 	}
 }
+
+func TestSetStoreShowsThePictureOnEverySpaceAndDisplay(t *testing.T) {
+	src, _ := os.ReadFile(filepath.Join("testdata", "wallpaper-store-leftover.plist"))
+	store := filepath.Join(t.TempDir(), "Index.plist")
+	_ = os.WriteFile(store, src, 0o644)
+	picture := "/Users/anonymous/Library/Application Support/Goonsesh Server/wallpaper/wallpaper-2.jpg"
+	n, err := setStore(store, picture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// AllSpacesAndDisplays, SystemDefault, 2 displays, 3 Spaces' defaults, 4 displays of Spaces.
+	if n != 11 {
+		t.Fatalf("set %d entries, want 11", n)
+	}
+	text := storeText(t, store)
+	if strings.Contains(text, "Monterey_Goonsesh.heic") {
+		t.Fatal("a Space or display still shows the member's picture")
+	}
+	if !strings.Contains(text, "com.apple.wallpaper.choice.screen-saver") {
+		t.Fatal("the screen saver entries went")
+	}
+	// The scrub then takes every one of them out again.
+	removed, err := scrubStore(store, filepath.Dir(picture))
+	if err != nil || removed == 0 {
+		t.Fatalf("scrub after set: %d, %v", removed, err)
+	}
+	if strings.Contains(storeText(t, store), "wallpaper-2.jpg") {
+		t.Fatal("the scrub left the picture somewhere")
+	}
+}

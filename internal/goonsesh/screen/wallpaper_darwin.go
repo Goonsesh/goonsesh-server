@@ -108,6 +108,60 @@ static int gsScrubWallpaperStore(const char *storePath, const char *dirPath) {
 	}
 }
 
+// Puts the picture in every Desktop entry of the wallpaper store: the all-Spaces default, the
+// system default, every Space's default and every display of every Space, and every display. The
+// screen saver entries (Idle) stay as they are. Returns how many entries now show it, -1 when the
+// store could not be read or written.
+static int gsSetWallpaperStore(const char *storePath, const char *imagePath) {
+	@autoreleasepool {
+		NSString *store = [NSString stringWithUTF8String:storePath];
+		NSData *data = [NSData dataWithContentsOfFile:store];
+		if (data == nil) return -1;
+		NSPropertyListFormat format = NSPropertyListBinaryFormat_v1_0;
+		NSMutableDictionary *root = [NSPropertyListSerialization propertyListWithData:data
+			options:NSPropertyListMutableContainersAndLeaves format:&format error:NULL];
+		if (![root isKindOfClass:NSMutableDictionary.class]) return -1;
+		NSString *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:imagePath]] absoluteString];
+		NSData *config = [NSPropertyListSerialization dataWithPropertyList:@{@"type": @"imageFile", @"url": @{@"relative": url}}
+			format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+		if (config == nil) return -1;
+		NSDate *now = [NSDate date];
+		__block int set = 0;
+		void (^show)(NSMutableDictionary *) = ^(NSMutableDictionary *entry) {
+			if (![entry isKindOfClass:NSMutableDictionary.class]) return;
+			NSMutableDictionary *desktop = [entry[@"Desktop"] isKindOfClass:NSMutableDictionary.class] ? entry[@"Desktop"] : [NSMutableDictionary dictionary];
+			NSMutableDictionary *content = [desktop[@"Content"] isKindOfClass:NSMutableDictionary.class] ? desktop[@"Content"] : [NSMutableDictionary dictionary];
+			content[@"Choices"] = [NSMutableArray arrayWithObject:[NSMutableDictionary dictionaryWithDictionary:@{
+				@"Configuration": config, @"Files": [NSMutableArray array], @"Provider": @"com.apple.wallpaper.choice.image"}]];
+			if (content[@"Shuffle"] == nil) content[@"Shuffle"] = @"$null";
+			desktop[@"Content"] = content;
+			desktop[@"LastSet"] = now;
+			desktop[@"LastUse"] = now;
+			entry[@"Desktop"] = desktop;
+			set++;
+		};
+		NSMutableDictionary *(^dict)(id) = ^NSMutableDictionary *(id value) {
+			return [value isKindOfClass:NSMutableDictionary.class] ? value : nil;
+		};
+		for (NSString *key in @[@"AllSpacesAndDisplays", @"SystemDefault"]) {
+			if (dict(root[key])) show(root[key]);
+		}
+		NSMutableDictionary *displays = dict(root[@"Displays"]);
+		for (NSString *key in displays.allKeys) show(displays[key]);
+		NSMutableDictionary *spaces = dict(root[@"Spaces"]);
+		for (NSString *spaceKey in spaces.allKeys) {
+			NSMutableDictionary *space = dict(spaces[spaceKey]);
+			if (space == nil) continue;
+			if (dict(space[@"Default"])) show(space[@"Default"]);
+			NSMutableDictionary *spaceDisplays = dict(space[@"Displays"]);
+			for (NSString *key in spaceDisplays.allKeys) show(spaceDisplays[key]);
+		}
+		NSData *out = [NSPropertyListSerialization dataWithPropertyList:root format:format options:0 error:NULL];
+		if (out == nil || ![out writeToFile:store atomically:YES]) return -1;
+		return set;
+	}
+}
+
 // The main screen's picture now (free it), or NULL.
 static char *gsDesktopImage(void) {
 	__block char *path = NULL;
@@ -155,6 +209,34 @@ func wallpaperStorePath() string {
 func wallpaperSupport() string { return "" }
 
 func setWallpaper(path string) error {
+	// macOS 14 and later: the store, on every Space and display (see setStore); before: NSWorkspace.
+	if store := wallpaperStorePath(); store != "" {
+		if _, err := os.Stat(store); err == nil {
+			if n, err := setStore(store, path); err == nil && n > 0 {
+				_ = exec.Command("/usr/bin/killall", "WallpaperAgent").Run()
+				return nil
+			}
+		}
+	}
+	return setWallpaperWorkspace(path)
+}
+
+// With a Space per display (the default), NSWorkspace writes a picture for a display that is not the
+// main one into the wrong Space: the display keeps showing its own picture while NSWorkspace reports
+// the new one (measured 2026-12-01, macOS 27, a MacBook with an external screen). The store is
+// written directly instead, every Space and display, and WallpaperAgent restarted to show it.
+func setStore(store, path string) (int, error) {
+	cstore, cpath := C.CString(store), C.CString(path)
+	defer C.free(unsafe.Pointer(cstore))
+	defer C.free(unsafe.Pointer(cpath))
+	n := int(C.gsSetWallpaperStore(cstore, cpath))
+	if n < 0 {
+		return 0, errors.New("could not write the wallpaper store")
+	}
+	return n, nil
+}
+
+func setWallpaperWorkspace(path string) error {
 	cpath := C.CString(path)
 	defer C.free(unsafe.Pointer(cpath))
 	if failure := C.gsSetDesktopImage(cpath); failure != nil {
