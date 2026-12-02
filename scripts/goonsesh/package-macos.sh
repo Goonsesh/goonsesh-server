@@ -85,13 +85,21 @@ else
 fi
 
 echo "== screen saver"
-scripts/goonsesh/macos-saver/build.sh "$APP/Contents/Resources" "$VERSION"
+scripts/goonsesh/macos-saver/build.sh "$APP/Contents/Resources" "$VERSION" "$GOARCH"
 # Signed on its own: the app's --deep below does not reach a bundle in Resources, and the server
 # copies the saver out of the app (to ~/Library/Screen Savers), so it needs its own signature.
 codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$APP/Contents/Resources/Goonsesh.saver"
 
 echo "== signing (${SIGN_IDENTITY:-ad-hoc})"
 codesign --force --deep --options runtime --sign "${SIGN_IDENTITY:--}" "$APP"
+
+echo "== only code for $GOARCH inside"
+case "$GOARCH" in arm64) WANT=arm64 ;; amd64) WANT=x86_64 ;; *) echo "unknown ARCH $GOARCH" >&2; exit 1 ;; esac
+FOREIGN="$(find "$APP" -type f | while IFS= read -r file; do
+  have="$(lipo -archs "$file" 2>/dev/null | xargs)" || continue
+  [ -z "$have" ] || [ "$have" = "$WANT" ] || echo "$have: ${file#"$APP"/}"
+done)"
+[ -z "$FOREIGN" ] || { echo "code for another chip in the package:" >&2; echo "$FOREIGN" >&2; exit 1; }
 
 echo "== dmg"
 STAGING="$(mktemp -d)"
