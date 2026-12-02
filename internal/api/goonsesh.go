@@ -277,13 +277,37 @@ func goonseshSession(agent *goonsesh.Agent) func(http.Handler) http.Handler {
 			if token == "" || token == r.Header.Get("Authorization") {
 				token = r.URL.Query().Get(sessionTokenParam)
 			}
-			if _, err := agent.Authorize(token); err != nil {
+			claims, err := agent.Authorize(token)
+			if err != nil {
 				writeGoonseshJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+				return
+			}
+			if !goonseshTokenMay(claims, r) {
+				writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// goonseshPeerRoutes: what another of the member's computers asks of this one (goonsesh_screen.go).
+var goonseshPeerRoutes = map[string]bool{
+	goonseshPrefix + "/api/screen/photo": true,
+	goonseshPrefix + "/api/screen/count": true,
+	goonseshPrefix + "/api/names":        true,
+}
+
+// goonseshTokenMay says whether a valid token is for this request: the member's own (no use) for all
+// of them, another computer's only for reading photos for its screen, any other for none.
+func goonseshTokenMay(claims *goonsesh.SessionClaims, r *http.Request) bool {
+	switch claims.Use {
+	case "":
+		return true
+	case goonsesh.TokenUsePeer:
+		return r.Method == http.MethodGet && goonseshPeerRoutes[r.URL.Path]
+	}
+	return false
 }
 
 func writeGoonseshJSON(w http.ResponseWriter, status int, body any) {

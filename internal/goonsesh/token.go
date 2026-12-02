@@ -29,13 +29,19 @@ var (
 	errInvalidKey   = errors.New("invalid signing key")
 )
 
-// SessionClaims is what a session token says: which member, for which server, until when.
+// SessionClaims is what a session token says: which member, for which server, until when — and, for
+// one that is not the member's own browser's, what it is for (TokenUsePeer).
 type SessionClaims struct {
 	Expires  int64  `json:"exp"`
 	ServerID string `json:"sid"`
 	UID      string `json:"uid"`
 	Version  int    `json:"v"`
+	Use      string `json:"use,omitempty"`
 }
+
+// TokenUsePeer marks the token another of the member's computers holds (goonsesh's
+// homeserver.PEER_TOKEN_USE): photos for its screen, nothing that edits, deletes or plays.
+const TokenUsePeer = "peer"
 
 func decodeKey(signingKey string) ([]byte, error) {
 	key, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(signingKey, "="))

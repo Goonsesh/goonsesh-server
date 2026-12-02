@@ -54,3 +54,33 @@ func fakePeer(t *testing.T, serverID string) (*httptest.Server, *atomic.Int32) {
 	t.Cleanup(server.Close)
 	return server, &tokens
 }
+
+// Another computer's token reads photos for its screen and nothing else of this one.
+func TestPeerTokenReadsOnlyScreenPhotos(t *testing.T) {
+	member, peer, odd := &goonsesh.SessionClaims{}, &goonsesh.SessionClaims{Use: goonsesh.TokenUsePeer}, &goonsesh.SessionClaims{Use: "tunnel"}
+	cases := []struct {
+		method, path string
+		peer         bool
+	}{
+		{"GET", "/goonsesh/api/screen/photo", true},
+		{"GET", "/goonsesh/api/screen/count", true},
+		{"GET", "/goonsesh/api/names", true},
+		{"POST", "/goonsesh/api/screen", false},
+		{"GET", "/goonsesh/api/scenes", false},
+		{"POST", "/goonsesh/api/scenes/edit", false},
+		{"GET", "/goonsesh/api/folders", false},
+		{"GET", "/goonsesh/api/screen/photo/../../folders", false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(c.method, c.path, nil)
+		if !goonseshTokenMay(member, r) {
+			t.Errorf("the member's own token was refused for %s %s", c.method, c.path)
+		}
+		if got := goonseshTokenMay(peer, r); got != c.peer {
+			t.Errorf("peer token for %s %s: %v, want %v", c.method, c.path, got, c.peer)
+		}
+		if goonseshTokenMay(odd, r) {
+			t.Errorf("a token for something else was let through for %s %s", c.method, c.path)
+		}
+	}
+}
