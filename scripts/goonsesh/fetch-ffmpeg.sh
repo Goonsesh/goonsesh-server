@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Downloads the static ffmpeg + ffprobe that ship inside Goonsesh Server, from the same places Stash's
-# own ffmpeg download uses (pkg/ffmpeg/downloader.go), into dist/ffmpeg/<os>/ — the FFMPEG_DIR the
-# package scripts take. macOS: one fixed release with its checksums written here (ARCH=arm64|amd64,
-# default arm64) into dist/ffmpeg/macos-<arch>/ — a newer release means new addresses AND new sums.
+# Downloads the static ffmpeg + ffprobe that ship inside Goonsesh Server into dist/ffmpeg/<os>/ — the
+# FFMPEG_DIR the package scripts take. Windows and macOS: from the same places Stash's own ffmpeg
+# download uses (pkg/ffmpeg/downloader.go). macOS (ARCH=arm64|amd64, default arm64, into
+# dist/ffmpeg/macos-<arch>/) and Linux: one fixed release with its checksums written here — a newer
+# release means new addresses AND new sums.
 #
 #   scripts/goonsesh/fetch-ffmpeg.sh windows|linux|macos
 set -euo pipefail
@@ -25,11 +26,16 @@ case "$OS" in
     unzip -q -j "$DL/ffmpeg.zip" '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' -d "$OUT"
     ;;
   linux)
-    base="https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1"
-    curl -fsSL -o "$DL/ffmpeg.zip" "$base/ffmpeg-6.1-linux-64.zip"
-    curl -fsSL -o "$DL/ffprobe.zip" "$base/ffprobe-6.1-linux-64.zip"
-    unzip -q -j "$DL/ffmpeg.zip" ffmpeg -d "$OUT"
-    unzip -q -j "$DL/ffprobe.zip" ffprobe -d "$OUT"
+    # A fixed release of BtbN's GPL build, 9.1 like on macOS and Windows. Not ffbinaries' 6.1, which
+    # Stash's own download takes: it lacks every security fix since 2023. Not martin-riedl.de's either:
+    # its Linux build is --enable-nonfree, which nobody may pass on. A month's last build stays online
+    # for two years; a newer one means a new address AND a new sum.
+    name="ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1"
+    expected="1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173"
+    curl -fsSL -o "$DL/ffmpeg.tar.xz" "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$name.tar.xz"
+    actual="$(shasum -a 256 "$DL/ffmpeg.tar.xz" | cut -d' ' -f1)"
+    [ "$expected" = "$actual" ] || { echo "checksum mismatch: $actual != $expected" >&2; exit 1; }
+    tar -xJf "$DL/ffmpeg.tar.xz" -C "$OUT" --strip-components=2 "$name/bin/ffmpeg" "$name/bin/ffprobe"
     chmod 755 "$OUT/ffmpeg" "$OUT/ffprobe"
     ;;
   macos)
