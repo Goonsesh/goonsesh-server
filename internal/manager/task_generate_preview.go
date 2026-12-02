@@ -60,7 +60,7 @@ func (t *GeneratePreviewTask) generateVideo(videoChecksum string, videoDuration 
 	useVsync2 := false
 
 	if videoFrameRate <= 0.01 {
-		logger.Errorf("[generator] Video framerate very low/high (%f) most likely vfr so using -vsync 2", videoFrameRate)
+		logger.Errorf("[generator] Video framerate very low/high (%f) most likely vfr so using -fps_mode vfr", videoFrameRate)
 		useVsync2 = true
 	}
 

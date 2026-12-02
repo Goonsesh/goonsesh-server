@@ -170,14 +170,15 @@ func (m VSyncMethod) Args() []string {
 		return nil
 	}
 
-	return []string{"-vsync", string(m)}
+	// goonsesh: -vsync is gone in ffmpeg 9; -fps_mode (5.1 and newer) is its name since.
+	return []string{"-fps_mode", string(m)}
 }
 
-// Video sync methods for ffmpeg. See -vsync entry under https://ffmpeg.org/ffmpeg.html#Advanced-options
+// Video sync methods for ffmpeg. See -fps_mode entry under https://ffmpeg.org/ffmpeg.html#Advanced-options
 var (
-	VSyncMethodPassthrough VSyncMethod = "0"
-	VSyncMethodCFR         VSyncMethod = "1"
-	VSyncMethodVFR         VSyncMethod = "2"
+	VSyncMethodPassthrough VSyncMethod = "passthrough"
+	VSyncMethodCFR         VSyncMethod = "cfr"
+	VSyncMethodVFR         VSyncMethod = "vfr"
 	VSyncMethodDrop        VSyncMethod = "drop"
-	VSyncMethodAuto        VSyncMethod = "-1"
+	VSyncMethodAuto        VSyncMethod = "auto"
 )
