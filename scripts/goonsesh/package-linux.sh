@@ -147,6 +147,19 @@ PREF
   echo "== package source: ${APT_URL%/} (this package updates itself)"
 else
   echo "== no package source in this package: every version is installed by hand"
+  # 0.2.13 to 0.2.15 brought the source along before its address existed, so every `apt update` there
+  # complains. dpkg keeps a conffile the newer package no longer has, so this package takes the older
+  # one's out: an unchanged file is deleted, one the member edited is set aside as .dpkg-bak (apt does
+  # not read it). A later package with the source brings the files back.
+  {
+    printf '#!/bin/sh\nset -e\n'
+    for conffile in /etc/apt/sources.list.d/goonsesh-server.sources /etc/apt/apt.conf.d/52goonsesh-server /etc/apt/preferences.d/goonsesh-server; do
+      printf 'dpkg-maintscript-helper rm_conffile %s %s~ goonsesh-server -- "$@"\n' "$conffile" "$DEB_VERSION"
+    done
+  } > "$PKG/DEBIAN/preinst"
+  chmod 755 "$PKG/DEBIAN/preinst"
+  cp -p "$PKG/DEBIAN/preinst" "$PKG/DEBIAN/postinst"
+  cp -p "$PKG/DEBIAN/preinst" "$PKG/DEBIAN/postrm"
 fi
 
 cat > "$PKG/DEBIAN/control" <<CONTROL
