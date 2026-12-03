@@ -334,6 +334,7 @@ type Agent struct {
 
 	peers         []Peer        // the member's other computers, when this one asked (peers.go)
 	screenAllowed bool          // from the latest heartbeat: photos on this screen are open to the member
+	screenKnown   bool          // a heartbeat answered since this start (or the pairing ended): screenAllowed is goonsesh's word
 	beatWake      chan struct{} // a heartbeat now, not a minute from now (BeatNow)
 }
 
@@ -599,7 +600,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			logger.Warnf("[goonsesh] could not delete %s: %v", a.opts.StatePath, err)
 		}
 		a.mu.Lock()
-		a.state, a.fingerprints, a.peers, a.screenAllowed = nil, false, nil, false
+		a.state, a.fingerprints, a.peers, a.screenAllowed, a.screenKnown = nil, false, nil, false, true
 		a.mu.Unlock()
 		a.setTunnel(nil)
 		return nil

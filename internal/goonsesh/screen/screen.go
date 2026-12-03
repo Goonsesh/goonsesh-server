@@ -242,6 +242,16 @@ func SaverChosen(dataDir string) (chosen, ok bool) {
 	return saverChosen(dataDir)
 }
 
+// SaverShowing says whether a screen saver is on the screen right now, as the system says (macOS:
+// its start and stop broadcasts; Windows: asked directly). Whether it is this app's, the caller
+// checks with SaverChosen where that can be read.
+func SaverShowing() bool {
+	if saverSupport() != "" {
+		return false
+	}
+	return saverShowing()
+}
+
 // OpenSaverSettings opens the system's screen saver settings on this computer.
 func OpenSaverSettings() error {
 	if saverSupport() != "" {
