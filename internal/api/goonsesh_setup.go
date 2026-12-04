@@ -97,15 +97,39 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 
 // goonseshNewSystemRedirect sends "/" (and Stash's own /setup) to our setup screen while nothing is
 // set up yet, so the first thing a member sees is goonsesh, not Stash's wizard.
-func goonseshNewSystemRedirect(w http.ResponseWriter, r *http.Request) bool {
+//
+// Set up but not signed in, "/" goes there too: the screen then asks for the sign-in. A tester on
+// Linux (2026-12-04) chose his folders, opened the address and met Stash's own pages with all their
+// settings, and only later saw he had skipped signing in. Only "/": Stash's own pages stay where they
+// are for whoever goes to them, and only for a request the setup screen would answer.
+func goonseshNewSystemRedirect(w http.ResponseWriter, r *http.Request, paired bool) bool {
 	if !config.GetInstance().IsNewSystem() {
-		return false
+		if paired || r.URL.Path != "/" || !goonseshMaySeeSetup(r) {
+			return false
+		}
+		http.Redirect(w, r, goonseshSetupPath, http.StatusFound)
+		return true
 	}
 	if r.URL.Path == "/" || r.URL.Path == "/setup" || strings.HasPrefix(r.URL.Path, "/setup/") {
 		http.Redirect(w, r, goonseshSetupPath, http.StatusFound)
 		return true
 	}
 	return false
+}
+
+// goonseshMaySeeSetup: the setup screen would answer this request rather than refuse it (the rules of
+// goonseshLocalOnly and goonseshSetupOnThisComputer). This handler runs before the middleware that
+// reads the address, so it looks at the connection itself.
+func goonseshMaySeeSetup(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !isLocalIP(ip) || !localHostHeader(r.Host) {
+		return false
+	}
+	return ip.IsLoopback() || !goonsesh.SetupOnThisComputerOnly()
 }
 
 func serveSetupAsset(name, contentType string) http.HandlerFunc {

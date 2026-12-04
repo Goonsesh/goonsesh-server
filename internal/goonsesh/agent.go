@@ -386,6 +386,13 @@ func (a *Agent) paired() bool {
 	return a.state != nil
 }
 
+// Paired says whether a goonsesh account has connected this server (cheap: no adapters are read).
+func (a *Agent) Paired() bool { return a.paired() }
+
+// SetupURL is the setup screen at the address another device most likely reaches this server by,
+// for a server without a window to say where its setup is.
+func (a *Agent) SetupURL() string { return a.publicURL() + "/goonsesh/setup" }
+
 // Status for the local pairing page.
 func (a *Agent) Status() Status {
 	a.mu.RLock()

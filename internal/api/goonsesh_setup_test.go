@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stashapp/stash/internal/goonsesh"
+	"github.com/stashapp/stash/internal/manager/config"
 )
 
 func TestTheSetupScreenTakesOnlyNamesOfTheHomeNetwork(t *testing.T) {
@@ -159,5 +160,54 @@ func TestSetupInputForFreshPhotos(t *testing.T) {
 		if input.Stashes[0].ExcludeImage != tc.exclude || input.Stashes[0].ExcludeVideo {
 			t.Fatalf("%s: folder = %+v", name, input.Stashes[0])
 		}
+	}
+}
+
+// Set up but not signed in: "/" leads to the setup screen, which asks for the sign-in, instead of
+// Stash's own pages (a tester skipped the sign-in that way, 2026-12-04). Signed in, "/" is Stash's
+// again; Stash's other pages are never moved; and nobody is sent to a screen that would refuse them.
+func TestAServerNotSignedInOpensOnItsSignIn(t *testing.T) {
+	config.InitializeEmpty() // set up: not a new system
+	t.Cleanup(func() { goonsesh.SetAppMode(false) })
+	redirected := func(path, from, host string, paired bool) bool {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = host
+		req.RemoteAddr = net.JoinHostPort(from, "50000")
+		rec := httptest.NewRecorder()
+		if !goonseshNewSystemRedirect(rec, req, paired) {
+			return false
+		}
+		if got := rec.Header().Get("Location"); got != goonseshSetupPath {
+			t.Errorf("%s from %s went to %q", path, from, got)
+		}
+		return true
+	}
+
+	goonsesh.SetAppMode(false) // a server without a window
+	if !redirected("/", "192.168.0.7", "192.168.0.2:9977", false) {
+		t.Error("not signed in: / from the home network stayed on Stash")
+	}
+	if !redirected("/", "127.0.0.1", "localhost:9977", false) {
+		t.Error("not signed in: / on the computer itself stayed on Stash")
+	}
+	if redirected("/", "192.168.0.7", "192.168.0.2:9977", true) {
+		t.Error("signed in: / was moved")
+	}
+	if redirected("/scenes", "127.0.0.1", "localhost:9977", false) {
+		t.Error("Stash's own pages were moved")
+	}
+	if redirected("/", "203.0.113.9", "192.168.0.2:9977", false) {
+		t.Error("a device from the internet was sent to the setup")
+	}
+	if redirected("/", "192.168.0.7", "rebind.example:9977", false) {
+		t.Error("a public name was sent to the setup")
+	}
+
+	goonsesh.SetAppMode(true) // the app: its setup answers its own computer only
+	if !redirected("/", "127.0.0.1", "localhost:9977", false) {
+		t.Error("the app, not signed in: / on its own computer stayed on Stash")
+	}
+	if redirected("/", "192.168.0.7", "192.168.0.2:9977", false) {
+		t.Error("the app sent another device to a setup screen that refuses it")
 	}
 }
