@@ -582,6 +582,8 @@
       if (slot) home.append(picker);
       else home.insertBefore(picker, $("locate-stash"));
     }
+    // The move's picker opens right under its Move button, not below the list.
+    $("set-storage-slot").hidden = purpose !== "move";
   }
 
   function pickerError() {
@@ -604,6 +606,7 @@
 
   function closePicker() {
     $("browser").hidden = true;
+    $("set-storage-slot").hidden = true;
     render();
   }
 
