@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -314,10 +315,28 @@ func goonseshTokenMay(claims *goonsesh.SessionClaims, r *http.Request) bool {
 func writeGoonseshJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
+	// Encoded before the status goes out: an answer that cannot be written as JSON (an infinite
+	// number, Stash #1572) is a 500 that says so, never a 200 with an empty body, which the page
+	// can only call "couldn't load".
+	encoded, err := json.Marshal(body)
+	if err != nil {
 		logger.Warnf("[goonsesh] writing response: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		encoded, _ = json.Marshal(map[string]string{"error": "This answer could not be written: " + err.Error()})
+	} else {
+		w.WriteHeader(status)
 	}
+	_, _ = w.Write(append(encoded, '\n'))
+}
+
+// goonseshFinite is a number JSON can carry: Stash stores a frame rate or a length it could not
+// measure as infinity or NaN (a frame count over a time ffmpeg did not report), and Go's encoder
+// refuses both. Unknown is 0, as Stash's own API answers (VideoFile.FrameRateFinite).
+func goonseshFinite(value float64) float64 {
+	if math.IsInf(value, 0) || math.IsNaN(value) {
+		return 0
+	}
+	return value
 }
 
 // goonseshStatus: the server at a glance — for goonsesh.com's "Your computer" page: what the library
@@ -337,7 +356,7 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerF
 			if err != nil {
 				return err
 			}
-			count, totalDuration, totalSize = result.Count, result.TotalDuration, result.TotalSize
+			count, totalDuration, totalSize = result.Count, goonseshFinite(result.TotalDuration), goonseshFinite(result.TotalSize)
 			return nil
 		}); err != nil {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -653,7 +672,7 @@ func goonseshScenes(repo models.Repository) http.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			total, totalDuration, totalSize = result.Count, result.TotalDuration, result.TotalSize
+			total, totalDuration, totalSize = result.Count, goonseshFinite(result.TotalDuration), goonseshFinite(result.TotalSize)
 			found, err := result.Resolve(ctx)
 			if err != nil {
 				return err
@@ -700,7 +719,7 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 	}
 	if err := scene.LoadPrimaryFile(ctx, repo.File); err == nil {
 		if f := scene.Files.Primary(); f != nil {
-			item.Duration, item.Width, item.Height = f.Duration, f.Width, f.Height
+			item.Duration, item.Width, item.Height = goonseshFinite(f.Duration), f.Width, f.Height
 			item.Format, item.VideoCodec, item.Size = f.Format, f.VideoCodec, f.Size
 			if item.Title == "" {
 				// No title yet: the file's name, without the ".mp4".
