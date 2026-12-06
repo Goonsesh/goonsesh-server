@@ -130,12 +130,17 @@ func goonseshStorageMove(w http.ResponseWriter, r *http.Request) {
 		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "Wait until this is done, or stop it: " + job.Description})
 		return
 	}
+	cfg := mgr.Config
+	// Before goonseshStorageChosen, which makes the folder.
+	if folder := goonseshStorageInLibrary(goonsesh.StorageRoot(strings.TrimSpace(in.Path)), cfg); folder != "" {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "That's inside your library folder " + folder + ". Pick a place outside it."})
+		return
+	}
 	root, err := goonseshStorageChosen(in.Path)
 	if err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	cfg := mgr.Config
 	move, err := goonsesh.PlanStorageMove(goonseshStoragePaths(cfg), root, goonseshStorageOurs(cfg))
 	if err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -164,6 +169,30 @@ func goonseshStorageMove(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}))
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true, "path": root})
+}
+
+// goonseshStorageInLibrary: the library folder root would be inside, "" when none. The scan leaves
+// the server's folders out anyway (manager.goonseshOwnPaths); this keeps the two apart where the
+// member can see it. Both by their real path, as a Mac's own disk is also /Volumes/Macintosh HD.
+func goonseshStorageInLibrary(root string, cfg *config.Config) string {
+	real := func(path string) string {
+		path = filepath.Clean(path)
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		// Not there yet (the folder of ours in the chosen place): its parent's real path.
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+			return filepath.Join(resolved, filepath.Base(path))
+		}
+		return path
+	}
+	root = real(root)
+	for _, s := range cfg.GetStashPaths() {
+		if s != nil && s.Path != "" && goonsesh.Inside(root, real(s.Path)) {
+			return s.Path
+		}
+	}
+	return ""
 }
 
 // goonseshStorageOurs: the places whose files are the server's own to move — the data folder, and
