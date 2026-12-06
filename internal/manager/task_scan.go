@@ -564,6 +564,7 @@ type scanFilter struct {
 
 	stashPaths        config.StashConfigs
 	generatedPath     string
+	ownPaths          []string // goonsesh: generated, blobs and cache, also by their real path
 	videoExcludeRegex []*regexp.Regexp
 	imageExcludeRegex []*regexp.Regexp
 	minModTime        time.Time
@@ -576,6 +577,7 @@ func newScanFilter(c *config.Config, repo models.Repository, minModTime time.Tim
 		txnManager:        repo.TxnManager,
 		stashPaths:        c.GetStashPaths(),
 		generatedPath:     c.GetGeneratedPath(),
+		ownPaths:          goonseshOwnPaths(c),
 		videoExcludeRegex: generateRegexps(c.GetExcludes()),
 		imageExcludeRegex: generateRegexps(c.GetImageExcludes()),
 		minModTime:        minModTime,
@@ -596,7 +598,7 @@ func (f *scanFilter) Accept(ctx context.Context, path string, info fs.FileInfo, 
 		return false
 	}
 
-	if fsutil.IsPathInDir(f.generatedPath, path) {
+	if fsutil.IsPathInDir(f.generatedPath, path) || fsutil.IsPathInDirs(f.ownPaths, path) {
 		logger.Warnf("Skipping %q as it overlaps with the generated folder", path)
 		return false
 	}
