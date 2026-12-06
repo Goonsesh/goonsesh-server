@@ -44,6 +44,7 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	}
 	agent := goonsesh.New(goonsesh.OptionsFromEnv(stateDir, cfg.GetPort(), build.VersionString()))
 	go agent.Run(context.Background())
+	tellWhereSetupIs(agent)
 	go agent.WatchUpdates(context.Background())
 	go agent.RunTunnel(context.Background(), goonsesh.TrackWatching(s.getGoonseshTunnelRoutes(agent)))
 	// Metadata files beside the videos fill them in after each scan (goonsesh_sidecar.go).
@@ -75,7 +76,7 @@ func (s *Server) goonseshHandler(stash http.Handler, agent *goonsesh.Agent) http
 			routes.ServeHTTP(w, r)
 			return
 		}
-		if goonseshNewSystemRedirect(w, r) {
+		if goonseshNewSystemRedirect(w, r, agent.Paired()) {
 			return
 		}
 		// Stash's own pages: this computer only, never another site's page (goonsesh_stashguard.go).
@@ -753,4 +754,20 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 		item.OCount = n
 	}
 	return item
+}
+
+// tellWhereSetupIs: a server without a window (the Linux server package, a NAS, a service) has no
+// screen to show its setup on, so its log says where it is while it is not signed in. A tester on
+// Linux (2026-12-04) needed several tries to find it.
+func tellWhereSetupIs(agent *goonsesh.Agent) {
+	if goonsesh.SetupOnThisComputerOnly() {
+		return
+	}
+	go func() {
+		time.Sleep(3 * time.Second) // the server listens by then
+		if agent.Paired() && !config.GetInstance().IsNewSystem() {
+			return
+		}
+		logger.Infof("Set up Goonsesh Server and sign in with goonsesh: open %s in a browser on this network", agent.SetupURL())
+	}()
 }
