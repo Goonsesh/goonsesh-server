@@ -30,6 +30,7 @@
   let confirming = "";      // a button waiting for its second click: "disconnect" | "other:<id>" | "remove:<path>"
   let confirmTimer = 0;
   let stopping = false;
+  let storageChoice = null;  // setup: the folder the library's files go to ({ path, free }), null = the default
 
   async function api(path, body) {
     const init = body === undefined
@@ -164,6 +165,7 @@
       renderMoved(stash);
     }
     renderFolders();
+    renderStorageStep(locating);
     show("library");
   }
 
@@ -230,6 +232,41 @@
       return li;
     }));
     $("continue").disabled = folders.length === 0;
+  }
+
+  // ---- where the library's files go ----
+
+  function gigabytes(bytes) {
+    if (!(bytes >= 0)) return "";
+    return bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : `${Math.round(bytes / 1e9).toLocaleString()} GB`;
+  }
+
+  function placeText(place) {
+    if (!place || !place.path) return "";
+    const free = gigabytes(place.free);
+    return free ? `${place.path} · ${free} free` : place.path;
+  }
+
+  // The setup: the files go to the data folder unless the member picks another place.
+  function renderStorageStep(locating) {
+    $("storage-step").hidden = mode === "" || locating;
+    text("storage-where", placeText(storageChoice || state.storage));
+  }
+
+  // The settings: where the files are, and moving them.
+  function renderStorageSettings() {
+    const storage = state.storage || {};
+    const moving = !!storage.moving;
+    let note = placeText(storage);
+    if (moving) note = "Moving your files. My Library keeps working meanwhile.";
+    else if (storage.error) {
+      note = storage.error === "stopped"
+        ? `Stopped. Your files stay in ${storage.path}.`
+        : `Couldn't move them: ${storage.error} They stay in ${storage.path}.`;
+    }
+    text("set-storage-note", note);
+    $("set-storage").disabled = moving;
+    $("set-storage").textContent = moving ? "Moving…" : "Move";
   }
 
   function renderWorking() {
@@ -361,6 +398,7 @@
 
     renderScreen();
     renderLibrarySettings();
+    renderStorageSettings();
     $("set-disconnect").textContent = confirming === "disconnect" ? "Disconnect?" : "Disconnect";
     $("set-disconnect").classList.toggle("pill--danger", confirming === "disconnect");
     $("set-disconnect-note").hidden = confirming !== "disconnect";
@@ -531,20 +569,23 @@
     folder: "",
     stash: "Choose the folder that holds Stash's config.yml. Where that is:",
     moved: "",
+    storage: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
+    move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
   };
 
   // The one folder picker: in the setup's library step, or in the settings' library.
   function placePicker(purpose) {
-    const home = purpose === "settings" ? $("set-picker-slot") : $("locate-stash").parentNode;
+    const slot = purpose === "settings" ? $("set-picker-slot") : purpose === "move" ? $("set-storage-slot") : null;
+    const home = slot || $("locate-stash").parentNode;
     const picker = $("browser");
     if (picker.parentNode !== home) {
-      if (purpose === "settings") home.append(picker);
+      if (slot) home.append(picker);
       else home.insertBefore(picker, $("locate-stash"));
     }
   }
 
   function pickerError() {
-    return picking === "settings" ? "set-error" : "library-error";
+    return picking === "settings" || picking === "move" ? "set-error" : "library-error";
   }
 
   function openPicker(purpose, forFolder) {
@@ -650,7 +691,7 @@
   $("choose-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("start-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("back-to-stash").addEventListener("click", () => { mode = "stash"; render(); });
-  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved }));
+  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved, storage: storageChoice ? storageChoice.path : "" }));
   $("add-folder").addEventListener("click", () => openPicker("folder"));
   $("locate-stash").addEventListener("click", () => openPicker("stash"));
   $("browser-up").addEventListener("click", (event) => browse(event.currentTarget.dataset.parent || ""));
@@ -685,6 +726,26 @@
       loadLibFolders();
       refresh();
       return;
+    } else if (picking === "storage") {
+      try {
+        storageChoice = await api("storage/check", { path: browsing });
+      } catch (error) {
+        text("library-error", error.message);
+        $("library-error").hidden = false;
+        return;
+      }
+    } else if (picking === "move") {
+      $("set-error").hidden = true;
+      try {
+        await api("storage", { path: browsing });
+      } catch (error) {
+        text("set-error", error.message);
+        $("set-error").hidden = false;
+        return;
+      }
+      closePicker();
+      refresh();
+      return;
     } else if (picking === "moved") {
       moved[pickingFor] = browsing;
     } else if (!folders.includes(browsing)) {
@@ -692,7 +753,7 @@
     }
     closePicker();
   });
-  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked }));
+  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "" }));
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     view = view === "settings" ? "home" : "settings";
@@ -737,6 +798,8 @@
   $("manage").addEventListener("click", () => openExternal("manage"));
   $("scr-open").addEventListener("click", () => openExternal("screen"));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
+  $("storage-change").addEventListener("click", () => openPicker("storage"));
+  $("set-storage").addEventListener("click", () => openPicker("move"));
   $("set-use-other").addEventListener("click", (event) => {
     const id = event.currentTarget.dataset.id;
     confirmOnce(`other:${id}`, async () => {

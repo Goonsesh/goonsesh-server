@@ -71,6 +71,10 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/library", goonseshHomeUseLibraryOf(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
+		// Where the files are, chosen at setup and moved later (goonsesh_storage.go).
+		r.Get(goonseshSetupPath+"/storage", goonseshStorageGet)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/storage/check", goonseshStorageCheckBeforeSetup)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/storage", goonseshStorageMove)
 		// The window's "Screen" settings: the same as goonsesh.com's computer page (goonsesh_screen.go).
 		r.Get(goonseshSetupPath+"/screen", goonseshScreenGet)
 		r.Get(goonseshSetupPath+"/screen/names", goonseshScreenNames(s.manager.Repository))
@@ -273,6 +277,7 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			"onThisComputer": requestIsLoopback(r),
 			"job":            currentSetupJob(mgr),
 			"sceneCount":     0,
+			"storage":        goonseshStorageState(mgr.Config),
 		}
 		if setupDone {
 			var count int
@@ -501,6 +506,9 @@ type setupFinishInput struct {
 	// Other mode: no library here; this computer shows the photos of the member's computer with this
 	// server id (goonsesh_screen.go).
 	LibraryOf string `json:"libraryOf"`
+	// Where the library's database, previews and pictures go (goonsesh_storage.go): a folder the
+	// member chose, a "Goonsesh Server" folder is made in it. Left out: the data folder.
+	Storage string `json:"storage"`
 }
 
 var setupRunning sync.Mutex
@@ -573,6 +581,18 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 	input := manager.SetupInput{
 		ConfigLocation: filepath.Join(dataDir, "config.yml"),
 		DatabaseFile:   filepath.Join(dataDir, goonseshDatabaseName),
+	}
+	// The settings stay in the data folder; what grows with the library goes where the member said.
+	if strings.TrimSpace(in.Storage) != "" && in.Mode != "other" {
+		root, err := goonseshStorageChosen(in.Storage)
+		if err != nil {
+			return input, nil, err
+		}
+		place := goonsesh.StorageLayout(root, goonseshDatabaseName)
+		input.DatabaseFile = place.Database
+		input.GeneratedLocation = place.Generated
+		input.CacheLocation = place.Cache
+		input.BlobsLocation = place.Blobs
 	}
 	usable := func(path string) (string, bool) {
 		path = filepath.Clean(strings.TrimSpace(path))
