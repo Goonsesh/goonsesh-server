@@ -64,7 +64,7 @@ func systrayInitialize(exit chan<- int, faviconProvider FaviconProvider) {
 	systray.SetTooltip(fmt.Sprintf("Goonsesh Server is running on port %d", c.GetPort()))
 
 	openStashButton := systray.AddMenuItem("Open Goonsesh Server", "Status, sign-in and setup")
-	manageButton := systray.AddMenuItem("Manage library", "Folders, scans and settings on this computer")
+	manageButton := systray.AddMenuItem("Open Stash", "The usual Stash pages for this library")
 	var menuItems []string
 	systray.AddSeparator()
 	if !c.IsNewSystem() {

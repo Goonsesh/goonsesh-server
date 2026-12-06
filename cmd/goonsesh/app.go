@@ -130,8 +130,8 @@ func runApp(cfg *config.Config) {
 		}
 	}
 	menu.Add("Open Goonsesh").OnClick(func(*application.Context) { openGoonsesh("/") })
-	menu.Add("Open My Library").OnClick(func(*application.Context) { openGoonsesh("/mylibrary") })
-	menu.Add("Manage library on this computer").OnClick(func(*application.Context) {
+	menu.Add("Open My Library in goonsesh").OnClick(func(*application.Context) { openGoonsesh("/mylibrary") })
+	menu.Add("Open Stash").OnClick(func(*application.Context) {
 		_ = app.Browser.OpenURL(local + "/")
 	})
 	// Looks now, says what it found in the menu itself, and installs a newer version at once. No
