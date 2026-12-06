@@ -354,10 +354,10 @@
     $("set-hashes").disabled = !wanted;
     $("set-hashes").checked = wanted && !home.fingerprintsPaused;
     text("set-hashes-note", !wanted
-      ? "Turned off for this computer in My Library. Nothing is hashed or sent."
+      ? "Turned off in My Library. Nothing is sent."
       : home.fingerprintsPaused
-        ? "Paused: this computer hashes and sends nothing. What goonsesh already has stays until you turn it off in My Library."
-        : "This computer hashes your videos so goonsesh can find their clips and tags. Only the hashes are sent, never a video.");
+        ? "Paused. What goonsesh has stays until you turn it off in My Library."
+        : "Finds clips and tags for your videos. Sends fingerprints and video details, never a video.");
 
     renderScreen();
     renderLibrarySettings();

@@ -118,6 +118,26 @@ func TestFindSidecarsYtDlp(t *testing.T) {
 
 // A Kodi/Jellyfin .nfo beside its video, and "movie.nfo" in a folder with one video. A plain JSON
 // file beside the same video wins. A show's nfo has no video.
+// A channel (or uploader, or creator) written as an object names the studio too; it used to make the
+// whole file unreadable, so a video lost its title, performers and tags with it.
+func TestParseJSONChannelAsObject(t *testing.T) {
+	for _, field := range []string{"channel", "uploader", "creator"} {
+		sc, _, _, ok := parseJSON([]byte(`{"title": "A Clip", "` + field + `": {"name": "Some Studio", "slug": "some"},
+			"performers": [{"name": "Jane Doe"}], "tags": ["Outdoor"]}`))
+		if !ok {
+			t.Fatalf("%s as an object: the file was not read", field)
+		}
+		if sc.Studio != "Some Studio" || sc.Title != "A Clip" || len(sc.Performers) != 1 || len(sc.Categories) != 1 {
+			t.Errorf("%s as an object: %+v", field, sc)
+		}
+	}
+	// A plain string still is one, and one that is empty leaves the next field the word.
+	sc, _, _, ok := parseJSON([]byte(`{"title": "A Clip", "channel": {"slug": "x"}, "uploader": "Uploader"}`))
+	if !ok || sc.Studio != "Uploader" {
+		t.Errorf("a channel without a name: ok=%v %+v", ok, sc)
+	}
+}
+
 func TestFindSidecarsNFO(t *testing.T) {
 	root := t.TempDir()
 	nfo := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
