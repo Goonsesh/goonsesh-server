@@ -82,6 +82,10 @@ func goonseshStorageChosen(path string) (string, error) {
 	if !filepath.IsAbs(path) || err != nil || !info.IsDir() {
 		return "", errors.New("This folder can't be used: " + path)
 	}
+	// The Mac's own disk is also /Volumes/Macintosh HD, a link to "/": keep the plain path.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	root := goonsesh.StorageRoot(path)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", errors.New("Goonsesh Server can't write to " + path + ".")
