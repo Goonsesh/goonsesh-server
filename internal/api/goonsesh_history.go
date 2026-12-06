@@ -38,7 +38,7 @@ func goonseshTimes(dates []time.Time) []string {
 }
 
 func goonseshHistoryFor(ctx context.Context, repo models.Repository, scene *models.Scene) goonseshSceneHistory {
-	history := goonseshSceneHistory{ResumeTime: scene.ResumeTime, Plays: []string{}, ODates: []string{}}
+	history := goonseshSceneHistory{ResumeTime: goonseshFinite(scene.ResumeTime), Plays: []string{}, ODates: []string{}}
 	if dates, err := repo.Scene.GetViewDates(ctx, scene.ID); err == nil {
 		history.Plays = goonseshTimes(goonseshOldestFirst(dates))
 	}
