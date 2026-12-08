@@ -32,6 +32,9 @@ var (
 	defaultAPIBase       = "https://goonsesh.com/api/fn"
 	defaultWebBase       = "https://goonsesh.com"
 	defaultAllowedOrigin = "https://goonsesh.com"
+	// "1": goonsesh on this computer is passed through live from a dev server here instead of kept
+	// (webapp_dev.go). The preview and sim builds set it; GOONSESH_WEB_APP_LIVE=1/0 wins.
+	defaultWebAppLive = ""
 )
 
 // errOffline marks a failure to reach goonsesh at all — as opposed to goonsesh answering with an
@@ -73,6 +76,7 @@ type Options struct {
 	Version        string
 	WebPort        int    // where goonsesh's own web app is served on this computer (webapp.go); 0: not at all
 	WebAppSource   string // where that web app is fetched from: goonsesh.com
+	WebAppLive     bool   // pass it through from a dev server on this computer, keep nothing (testing)
 }
 
 // OptionsFromEnv builds the options from GOONSESH_* variables, with production defaults.
@@ -108,6 +112,10 @@ func OptionsFromEnv(configDir string, port int, version string) Options {
 	if webAppSource == "" {
 		webAppSource = webBase
 	}
+	live := defaultWebAppLive
+	if v := strings.TrimSpace(os.Getenv("GOONSESH_WEB_APP_LIVE")); v != "" {
+		live = v
+	}
 	origins := []string{defaultAllowedOrigin}
 	if v := os.Getenv("GOONSESH_ALLOWED_ORIGINS"); v != "" {
 		origins = nil
@@ -127,6 +135,7 @@ func OptionsFromEnv(configDir string, port int, version string) Options {
 		ServerName:     name,
 		WebPort:        webPort,
 		WebAppSource:   strings.TrimRight(webAppSource, "/"),
+		WebAppLive:     live == "1",
 		Version:        version,
 	}
 }

@@ -13,6 +13,7 @@
 
   let state = null;
   let mode = "";            // "" until chosen | "stash" | "fresh"
+  let chosen = false;       // back to the choice by hand: a found Stash is not offered again by itself
   let folders = [];         // chosen folders (fresh mode)
   let browsing = "";        // folder picker: current path
   let picking = "folder";   // what the picker is for: "folder" | "stash" | "moved"
@@ -138,7 +139,7 @@
     const stash = state.stash;
     // A Stash that was found is offered at once. Without one the member is asked first: the way to
     // bring a library over was a small link under the folder list, and nobody saw it.
-    if (!mode && stash) mode = "stash";
+    if (!mode && stash && !chosen) mode = "stash";
     const locating = !$("browser").hidden;
 
     // Another computer of the member keeps a library: this one may use it instead of its own.
@@ -154,8 +155,9 @@
     $("folders-step").hidden = mode !== "fresh";
     $("folder-actions").hidden = mode !== "fresh";
     $("back-to-stash").hidden = !stash;
-    $("locate-stash").hidden = locating || mode === "";
-    $("locate-stash").textContent = stash ? "My library is somewhere else" : "Bring over a Stash or Goonsesh Server library";
+    // Another library than this one: back (top left) to the choice, "Yes, bring my library over".
+    $("locate-stash").hidden = true;
+    $("nav-back").hidden = mode === "" || locating;
     // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
     const server = !!stash && stash.kind === "goonsesh";
     text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
@@ -813,6 +815,9 @@
     if (wantSignIn && state && !state.setupDone) {
       wantSignIn = false;
       waitingForBrowser = false;
+    } else if (state && !state.setupDone) {
+      mode = "";
+      chosen = true;
     } else {
       view = "home";
     }
