@@ -62,6 +62,13 @@ func AttachShowWindow(show func()) {
 	windowMu.Unlock()
 }
 
+// CanShowWindow: there is a window to bring up (the desktop app; not a server running on its own).
+func CanShowWindow() bool {
+	windowMu.RLock()
+	defer windowMu.RUnlock()
+	return showWindow != nil
+}
+
 // ShowWindow brings the app's window up (a second start asked for it). False when there is none.
 func ShowWindow() bool {
 	windowMu.RLock()

@@ -147,7 +147,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 	r.Get(goonseshPrefix+"/identity", goonseshIdentity(agent))
 	r.Group(func(r chi.Router) {
 		r.Use(goonseshSession(agent))
-		r.Get(goonseshPrefix+"/api/status", goonseshStatus(agent, repo))
+		r.Get(goonseshPrefix+"/api/status", goonseshStatus(agent, repo, own))
 		r.Get(goonseshPrefix+"/api/scenes", goonseshScenes(repo))
 		r.Post(goonseshPrefix+"/api/scenes/edit", goonseshScenesEdit(repo))
 		r.Get(goonseshPrefix+"/api/history/o", goonseshOLogHandler(repo))
@@ -181,6 +181,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		// at home shows is not switched from somewhere else.
 		r.Get(goonseshPrefix+"/api/screen", goonseshScreenGet)
 		if own {
+			r.Post(goonseshPrefix+"/api/window", goonseshShowWindowHere)
 			r.Post(goonseshPrefix+"/api/screen", goonseshScreenPost)
 			r.Post(goonseshPrefix+"/api/screen/next", goonseshScreenNext)
 			r.Post(goonseshPrefix+"/api/screen/saver/settings", goonseshScreenOpenSaverSettings)
@@ -342,7 +343,7 @@ func goonseshFinite(value float64) float64 {
 // goonseshStatus: the server at a glance — for goonsesh.com's "Your computer" page: what the library
 // holds, its folders (by name only), when it last looked for new videos and what it is doing now, and
 // how much of what it generates by itself is there (goonsesh_tasks.go).
-func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerFunc {
+func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var count int
 		var totalDuration, totalSize float64
@@ -396,6 +397,9 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerF
 			"unreadable": goonseshUnreadables.list(),
 			// A newer Goonsesh Server, when goonsesh.com names one (internal/goonsesh/update.go).
 			"update": agent.Update(),
+			// The browser asking runs on this computer, which has the app's window: My Library's
+			// cloud menu opens it from here (POST /goonsesh/api/window).
+			"windowHere": own && goonsesh.CanShowWindow() && requestFromThisComputer(r),
 		})
 	}
 }

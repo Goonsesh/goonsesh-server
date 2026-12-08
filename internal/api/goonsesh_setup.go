@@ -319,6 +319,44 @@ func requestIsLoopback(r *http.Request) bool {
 	return err == nil && ip.IsLoopback()
 }
 
+// requestFromThisComputer: a browser on this computer sent it, by its loopback or by one of this
+// computer's own network addresses (goonsesh.com may reach it either way).
+func requestFromThisComputer(r *http.Request) bool {
+	ip, err := getRequestIPFromCtx(r.Context())
+	if err != nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if n, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// goonseshShowWindowHere: POST /goonsesh/api/window — goonsesh.com's My Library, in a browser on
+// this computer, brings the app's window up (clicking this computer in the cloud
+// menu opens Goonsesh Server). Only from this computer, and only on its own address, never through
+// the relay: nobody else puts the window on this screen.
+func goonseshShowWindowHere(w http.ResponseWriter, r *http.Request) {
+	if !requestFromThisComputer(r) {
+		writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "Only from a browser on this computer."})
+		return
+	}
+	if !goonsesh.ShowWindow() {
+		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "Goonsesh Server runs without a window here."})
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"shown": true})
+}
+
 // --- folder browser ---------------------------------------------------------------------------
 
 type setupFolder struct {
