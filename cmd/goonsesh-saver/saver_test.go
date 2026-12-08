@@ -303,3 +303,20 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestSequenceGoesByFileNameAndStartsOverAtTheEnd(t *testing.T) {
+	paths := []string{"/p/photo-3-c.jpg", "/p/photo-1-a.jpg", "/p/photo-2-b.jpg"}
+	if got := NextInSequence(paths, ""); got != "/p/photo-1-a.jpg" {
+		t.Fatalf("first: %s", got)
+	}
+	if got := NextInSequence(paths, "photo-1-a.jpg"); got != "/p/photo-2-b.jpg" {
+		t.Fatalf("next: %s", got)
+	}
+	// The one shown last is gone already (the server took it away): the next after its name.
+	if got := NextInSequence(paths[:1], "photo-2-b.jpg"); got != "/p/photo-3-c.jpg" {
+		t.Fatalf("after a gone one: %s", got)
+	}
+	if got := NextInSequence(paths, "photo-3-c.jpg"); got != "/p/photo-1-a.jpg" {
+		t.Fatalf("start over: %s", got)
+	}
+}

@@ -86,6 +86,9 @@ type goonseshScreenPhotos struct {
 	Orientation string `json:"orientation"`
 	// The short side at least, as the library filter's rungs: "360" … "2160", "1080" (also ""), or "any".
 	Quality string `json:"quality"`
+	// "random" (also ""): single photos at random; "galleries": a gallery at random, its photos in
+	// order (goonsesh_screen_order.go).
+	Order string `json:"order,omitempty"`
 }
 
 func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
@@ -108,6 +111,9 @@ func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
 	case "landscape", "portrait", "any":
 	default:
 		s.Photos.Orientation = "landscape"
+	}
+	if s.Photos.Order != goonseshScreenOrderGalleries {
+		s.Photos.Order = "random"
 	}
 	switch s.Photos.Quality {
 	case "360", "480", "720", "1080", "1440", "2160", "any":
@@ -154,6 +160,9 @@ func (p goonseshScreenPhotos) query() url.Values {
 	}
 	q.Set("orientation", p.Orientation)
 	q.Set("quality", p.Quality)
+	if p.Order == goonseshScreenOrderGalleries {
+		q.Set("order", goonseshScreenOrderGalleries)
+	}
 	return q
 }
 
@@ -253,6 +262,9 @@ func goonseshCountScreenPhotos(ctx context.Context, repo models.Repository, q ur
 // goonseshPickScreenPhoto reads the next photo of this library for a filter, ready for a screen of
 // size. Clips (a video file shown as an image) and unreadable files are skipped.
 func goonseshPickScreenPhoto(ctx context.Context, repo models.Repository, q url.Values, size screen.Size) ([]byte, int, error) {
+	if q.Get("order") == goonseshScreenOrderGalleries {
+		return goonseshPickGalleryPhoto(ctx, repo, q, size)
+	}
 	count, err := goonseshCountScreenPhotos(ctx, repo, q)
 	if err != nil {
 		return nil, 0, err
@@ -628,13 +640,17 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 
 // nextPhoto is the next photo for the settings, from this library or the chosen computer's.
 func (s *goonseshScreenRunner) nextPhoto(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, error) {
-	data, _, err := s.nextPhotoWithID(ctx, settings, size)
+	data, _, err := s.nextPhotoWithID(ctx, settings, size, "wallpaper")
 	return data, err
 }
 
 // nextPhotoWithID is nextPhoto with the photo's id in its library ("" where it is not known).
-func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, string, error) {
+// seq names who asks ("wallpaper", "saver"): in galleries order each keeps its own place.
+func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size, seq string) ([]byte, string, error) {
 	q := settings.Photos.query()
+	if q.Get("order") == goonseshScreenOrderGalleries {
+		q.Set("seq", seq)
+	}
 	if settings.Source == "" {
 		data, id, err := goonseshPickScreenPhoto(ctx, s.mgr.Repository, q, size)
 		return data, strconv.Itoa(id), err
@@ -803,14 +819,21 @@ func (s *goonseshScreenRunner) scrubLeftovers(hasScreen bool) {
 
 // keepSaver installs the screen saver, writes its settings and keeps its folder full and fresh.
 func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshScreenSettings, size screen.Size) {
-	setup := fmt.Sprintf("%d/%d", settings.SaverEverySeconds, settings.SaverIdleMinutes)
+	inOrder := settings.Photos.Order == goonseshScreenOrderGalleries
+	order := "shuffle"
+	if inOrder {
+		order = "sequence"
+	}
+	setup := fmt.Sprintf("%d/%d/%s", settings.SaverEverySeconds, settings.SaverIdleMinutes, order)
 	s.mu.Lock()
 	setUp := s.saverSetUp
 	s.mu.Unlock()
 	if setUp != setup {
 		err := screen.InstallSaver(s.saverDir, settings.SaverIdleMinutes)
 		if err == nil {
-			raw, _ := json.Marshal(map[string]int{"everySeconds": settings.SaverEverySeconds, "version": 1})
+			// order "sequence": the saver shows its photos by name, oldest first (galleries in order;
+			// the names start with the time they came). Savers from before read no such word.
+			raw, _ := json.Marshal(map[string]any{"everySeconds": settings.SaverEverySeconds, "version": 1, "order": order})
 			err = screen.WriteFileAtomic(filepath.Join(screen.SaverDir(s.saverDir), "settings.json"), raw)
 		}
 		s.mu.Lock()
@@ -863,13 +886,14 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 	for i := 0; i < add; i++ {
 		// A photo already in the folder is drawn again a couple of times before the folder counts
 		// as holding every match: after a restart the shuffle starts afresh while the folder still
-		// holds the last run's photos, and one such draw must not end the stream.
+		// holds the last run's photos, and one such draw must not end the stream. Galleries in order
+		// take the next photo as it comes: a draw again would skip one.
 		var data []byte
 		var id string
 		var err error
 		for try := 0; try < 3; try++ {
-			data, id, err = s.nextPhotoWithID(ctx, settings, size)
-			if err != nil || id == "" || !have[id] {
+			data, id, err = s.nextPhotoWithID(ctx, settings, size, "saver")
+			if inOrder || err != nil || id == "" || !have[id] {
 				break
 			}
 		}
@@ -883,7 +907,7 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 			s.mu.Unlock()
 			return
 		}
-		if id != "" && have[id] {
+		if id != "" && have[id] && !inOrder {
 			// Every matching photo is in the folder already (fewer match than it holds): look again
 			// at the next swap, in case more match by then.
 			s.mu.Lock()

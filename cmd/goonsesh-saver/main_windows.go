@@ -319,6 +319,7 @@ func (a *app) next(w, h int) loadResult {
 		if len(paths) == 0 {
 			return loadResult{empty: true}
 		}
+		a.picker.SetSequence(ReadSequence(a.dir))
 		if f, err := LoadFrame(a.picker.Pick(paths), w, h); err == nil {
 			return loadResult{frame: f}
 		}

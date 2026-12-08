@@ -80,9 +80,12 @@ type goonseshTaskBoard struct {
 	lastScan time.Time
 	nextScan time.Time
 	every    time.Duration
-	autoScan bool   // the member's switch: off = only when asked
-	settings string // where the switch is kept
-	pushing  map[int]bool
+	autoScan bool // the member's switch: off = only when asked
+	// Covers from photo sets (goonsesh_covers.go), the member's switch: off, a
+	// video keeps the cover it has.
+	autoCovers bool
+	settings   string // where the switches are kept
+	pushing    map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -98,13 +101,14 @@ type goonseshTaskBoard struct {
 }
 
 var goonseshBoard = &goonseshTaskBoard{
-	every: goonseshScanEvery(os.Getenv("GOONSESH_SCAN_EVERY_MINUTES")), autoScan: true, pushing: map[int]bool{},
+	every: goonseshScanEvery(os.Getenv("GOONSESH_SCAN_EVERY_MINUTES")), autoScan: true, autoCovers: true, pushing: map[int]bool{},
 }
 
 const goonseshSettingsFile = "goonsesh-settings.json"
 
 type goonseshSettings struct {
-	AutoScan *bool `json:"autoScan,omitempty"`
+	AutoScan   *bool `json:"autoScan,omitempty"`
+	AutoCovers *bool `json:"autoCovers,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -115,9 +119,45 @@ func loadGoonseshSettings(dir string) {
 	defer b.mu.Unlock()
 	b.settings = filepath.Join(dir, goonseshSettingsFile)
 	var saved goonseshSettings
-	if raw, err := os.ReadFile(b.settings); err == nil && json.Unmarshal(raw, &saved) == nil && saved.AutoScan != nil {
-		b.autoScan = *saved.AutoScan
+	if raw, err := os.ReadFile(b.settings); err == nil && json.Unmarshal(raw, &saved) == nil {
+		if saved.AutoScan != nil {
+			b.autoScan = *saved.AutoScan
+		}
+		if saved.AutoCovers != nil {
+			b.autoCovers = *saved.AutoCovers
+		}
 	}
+}
+
+// saveSettings keeps the switches (b.mu held).
+func (b *goonseshTaskBoard) saveSettings() error {
+	if b.settings == "" {
+		return nil
+	}
+	scan, covers := b.autoScan, b.autoCovers
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(b.settings+".tmp", raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(b.settings+".tmp", b.settings)
+}
+
+// coversFromPhotos: a video with a photo set gets its cover from it.
+func (b *goonseshTaskBoard) coversFromPhotos() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.autoCovers
+}
+
+// setAutoCovers switches covers from photo sets and keeps the choice. Covers taken already stay.
+func (b *goonseshTaskBoard) setAutoCovers(on bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.autoCovers = on
+	return b.saveSettings()
 }
 
 // autoScanning: the runs come by themselves (b.mu held).
@@ -138,19 +178,9 @@ func (b *goonseshTaskBoard) setAutoScan(on bool) error {
 	default:
 		b.nextScan = b.lastScan.Add(b.every)
 	}
-	path := b.settings
+	err := b.saveSettings()
 	b.mu.Unlock()
-	if path == "" {
-		return nil
-	}
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &on})
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return err
 }
 
 // goonseshScanEvery reads GOONSESH_SCAN_EVERY_MINUTES: 30 when unset or unreadable, 0 = never.
@@ -432,7 +462,9 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 	// file names (goonsesh_metadata.go). After generate, which makes the fingerprints they are asked by.
 	goonseshLookupStep(ctx, b, mgr, false, false)
 	// Covers from the videos' photo sets, once the scan's own covers are there to tell them from.
-	if due, err := goonseshCoversDue(ctx, mgr.Repository); err != nil {
+	if !b.coversFromPhotos() {
+		// Switched off by the member: no video gets a cover from its photos.
+	} else if due, err := goonseshCoversDue(ctx, mgr.Repository); err != nil {
 		logger.Warnf("goonsesh: covers from photos: %v", err)
 	} else if len(due) > 0 {
 		b.runOwnStep("covers", "Taking thumbnails from photo sets", func(progress func(float64)) bool {

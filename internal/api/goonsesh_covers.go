@@ -148,6 +148,9 @@ func goonseshCoverLook(ctx context.Context, repo models.Repository, sceneID int)
 // goonseshAutoCover gives one scene its cover from its photos, if that is what it is due. Its own
 // transactions: decoding a photo is too slow to hold the database for.
 func goonseshAutoCover(ctx context.Context, repo models.Repository, sceneID int) error {
+	if !goonseshBoard.coversFromPhotos() {
+		return nil
+	}
 	var photoID int
 	var mark string
 	if err := txn.WithReadTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
