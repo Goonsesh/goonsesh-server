@@ -370,3 +370,15 @@ h2 {
 
 /* The share switch right under "Library files": one list to the eye. */
 .storage-step:not([hidden]) + .share-step li:first-child { border-top: none; }
+
+/* "Library on another computer?": its i unfolds the note under it. */
+.info-note { margin: 0; font-size: 0.85rem; line-height: 1.45; }
+/* Signing in from another browser than the one the app opens: the link to copy. */
+#signin-other { align-self: center; }
+.copy-link { display: flex; flex-direction: column; gap: 8px; }
+.copy-link .text { margin: 0; }
+.copy-link__row { display: flex; gap: 8px; }
+.copy-link__row input {
+  flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: none; color: inherit; font: inherit; font-size: 0.8rem;
+}
