@@ -1091,7 +1091,7 @@
         list.items.filter((item) => !picked.has(Number(item.id))).forEach((item) => rows.push(nameOption(def, item, false)));
         if (list.loading) rows.push(el("p", "filter__empty", "…"));
         else if (list.error && !rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: list.error }));
-        else if (!rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: "No photo albums with these yet." }));
+        else if (!rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: `No photo album has ${def.noun} yet.` }));
         else if (list.hasMore) {
           const more = el("button", "filter__more");
           more.type = "button";
