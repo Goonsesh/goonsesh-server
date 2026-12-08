@@ -257,6 +257,8 @@
   // The setup: the files go to the data folder unless the member picks another place.
   function renderStorageStep(locating) {
     $("storage-step").hidden = mode === "" || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
+    // This computer's own choice (chosen here, not on goonsesh.com's connect page): only with a library.
+    $("share-step").hidden = mode === "" || locating;
     text("storage-where", placeText(storageChoice || state.storage));
   }
 
@@ -733,7 +735,7 @@
   $("choose-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("start-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("back-to-stash").addEventListener("click", () => { mode = "stash"; render(); });
-  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved, storage: storageChoice ? storageChoice.path : "" }));
+  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
   $("add-folder").addEventListener("click", () => openPicker("folder"));
   $("locate-stash").addEventListener("click", () => openPicker("stash"));
   $("browser-up").addEventListener("click", (event) => browse(event.currentTarget.dataset.parent || ""));
@@ -797,7 +799,7 @@
     }
     closePicker();
   }
-  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "" }));
+  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     view = view === "settings" ? "home" : "settings";
@@ -843,6 +845,11 @@
   $("scr-open").addEventListener("click", () => openExternal("screen"));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
   $("storage-change").addEventListener("click", () => openPicker("storage"));
+  $("share-info").addEventListener("click", (event) => {
+    const open = $("share-note").hidden;
+    $("share-note").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
   $("set-storage").addEventListener("click", () => openPicker("move"));
   $("set-use-other").addEventListener("click", (event) => {
     const id = event.currentTarget.dataset.id;
