@@ -453,8 +453,6 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 			url = agent.Status().ConnectURL
 		case "library":
 			url = agent.WebBase() + "/mylibrary"
-		case "screen": // photos on this computer's screen: chosen on goonsesh.com's computer page
-			url = agent.WebBase() + "/mylibrary/computer?computer=" + agent.Status().ServerID + "#screen"
 		case "update": // how to install a newer version by hand, where the app cannot do it itself
 			url = agent.WebBase() + "/mylibrary/connect?update=1"
 		case "manage":

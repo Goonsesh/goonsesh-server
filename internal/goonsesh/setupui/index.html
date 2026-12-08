@@ -266,12 +266,9 @@
           <h2>Which photos</h2>
           <ul class="rows">
             <li id="scr-source-row"><span>Photos from</span><select id="scr-source" aria-label="Photos from"></select></li>
-            <li><span>Order <button type="button" class="info" id="scr-order-info" aria-expanded="false" aria-controls="scr-order-more" aria-label="What this means">i</button></span><select id="scr-order" aria-label="Order"><option value="random">Random photos</option><option value="galleries">Galleries in order</option></select></li>
-            <li class="rows__slot" id="scr-order-more" hidden><small>Galleries in order: a gallery that fits is picked at random and its photos come one after the other. Photos of another shape or size are skipped.</small></li>
-            <li><span>Shape</span><select id="scr-shape" aria-label="Shape"><option value="landscape">Landscape</option><option value="portrait">Portrait</option><option value="any">Any shape</option></select></li>
-            <li><span>Size</span><select id="scr-quality" aria-label="Size"><option value="any">Any size</option><option value="720">720p or more</option><option value="1080">1080p or more</option><option value="1440">1440p or more</option><option value="2160">4K</option></select></li>
           </ul>
-          <div class="scr-names" id="scr-names"></div>
+          <!-- The same filter as goonsesh's (FeedFilterPanel): rows that say what is set, one open at a time. -->
+          <div class="filter" id="scr-filter"></div>
           <p class="text dim" id="scr-count"></p>
         </div>
 

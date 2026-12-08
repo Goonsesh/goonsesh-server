@@ -403,11 +403,73 @@ h2 {
   flex: none; max-width: 52%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg, #fff); color: inherit; font: inherit; font-size: 0.85rem;
 }
-.scr-names__group { margin: 0 0 12px; }
-.scr-names__label { margin: 0 0 6px; font-size: 0.88rem; font-weight: 600; }
-.scr-names__search {
-  width: 100%; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
-  background: none; color: inherit; font: inherit; font-size: 0.85rem;
+/* Which photos: goonsesh's filter panel (FeedFilterPanel.css), in this window's tokens. */
+.filter { margin: 4px 0 0; }
+.filter__group + .filter__group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.filter__row { display: flex; align-items: center; border-radius: 10px; transition: background-color .15s ease; }
+.filter__row:hover, .filter__section.is-open > .filter__row { background: var(--fill); }
+.filter__rowMain {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 8px;
+  border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
 }
-.scr-names__search:focus { outline: none; border-color: var(--accent); }
-.pill--chip { border-color: var(--accent); }
+.filter__rowIcon, .filter__rowChevron { flex: none; display: inline-flex; font-size: 15px; color: var(--faint); }
+.filter__rowChevron { transition: transform .18s ease; }
+.filter__section.is-open .filter__rowChevron { transform: rotate(180deg); }
+.filter__rowLabel { flex: none; font-size: 0.9rem; font-weight: 600; }
+.filter__rowValue {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right;
+  font-size: 0.82rem; color: var(--faint);
+}
+.filter__rowValue.is-set { color: var(--accent); font-weight: 600; }
+.filter__rowClear {
+  flex: none; display: inline-flex; margin-right: 6px; padding: 5px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--faint); font-size: 13px; cursor: pointer;
+}
+.filter__rowClear:hover { color: var(--text); background: var(--fill-hover); }
+.filter__body { display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 10px; }
+.filter__body[hidden] { display: none; }
+.filter__search {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 11px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--fill);
+}
+.filter__search:focus-within { border-color: var(--accent); }
+.filter__searchIcon { flex: none; display: inline-flex; color: var(--faint); }
+.filter__search input {
+  flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 0.9rem;
+}
+.filter__search input::placeholder { color: var(--faint); }
+.filter__searchClear {
+  flex: none; display: inline-flex; padding: 4px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--dim); cursor: pointer;
+}
+.filter__searchClear[hidden] { display: none; }
+.filter__searchClear:hover { color: var(--text); background: var(--fill-hover); }
+/* A list keeps to seven lines and scrolls in itself, so the rows under it stay in view. */
+.filter__options { display: flex; flex-direction: column; min-height: 68px; max-height: 238px; overflow-y: auto; overscroll-behavior: contain; }
+.filter__option {
+  flex: none; display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 0.85rem;
+  text-align: left; cursor: pointer; transition: background-color .12s ease;
+}
+.filter__option:hover { background: var(--fill); }
+.filter__option.is-on { font-weight: 600; }
+.filter__optionName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filter__optionCount { flex: none; font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--faint); }
+/* The tick keeps its place when it is not there, so the counts stand in one column. */
+.filter__optionCheck { flex: none; display: inline-flex; font-size: 15px; color: var(--accent); visibility: hidden; }
+.filter__option.is-on .filter__optionCheck { visibility: visible; }
+.filter__more {
+  flex: none; display: flex; align-items: center; min-height: 34px; padding: 0 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--dim); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+}
+.filter__more:hover { color: var(--accent); }
+.filter__empty { margin: 0; padding: 16px 8px; font-size: 0.82rem; color: var(--dim); }
+.filter__note { margin: 0; padding: 0 2px; font-size: 0.75rem; color: var(--faint); }
+.filter__segments { display: grid; gap: 3px; padding: 3px; border-radius: 11px; background: var(--fill); }
+.filter__rung {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 0; padding: 7px 2px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--dim); font: inherit; font-size: 0.75rem;
+  font-weight: 700; white-space: nowrap; cursor: pointer; transition: color .15s ease, background-color .15s ease;
+}
+.filter__rung:hover { color: var(--text); }
+.filter__rung.is-on { background: var(--accent); color: #fff; }

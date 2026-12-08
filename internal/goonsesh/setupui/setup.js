@@ -757,10 +757,7 @@
   const WALLPAPER_EVERY = [[1, "minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "hour"], [180, "3 hours"], [1440, "day"]];
   const SAVER_EVERY = [[3, "3 seconds"], [5, "5 seconds"], [8, "8 seconds"], [12, "12 seconds"], [20, "20 seconds"], [60, "minute"]];
   const SAVER_IDLE = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"]];
-  const NAME_KINDS = [["performer", "performers", "Performers"], ["studio", "studios", "Studios"], ["tag", "tags", "Tags"]];
   let screenBusy = false;
-  let nameAdding = "";       // the kind whose search is open
-  let nameFound = [];        // its suggestions
 
   function fillSelect(id, options, value) {
     const select = $(id);
@@ -824,109 +821,308 @@
     const sources = (sc.sources || []).filter((row) => row.library || row.id === (set.source || ""));
     $("scr-source-row").hidden = sources.length < 2;
     fillSelect("scr-source", sources.map((row) => [row.id, row.this ? `${row.name} (this one)` : row.online ? row.name : `${row.name} (off)`]), set.source || "");
-    $("scr-order").value = photos.order === "galleries" ? "galleries" : "random";
-    $("scr-shape").value = photos.orientation || "landscape";
-    $("scr-quality").value = photos.quality || "1080";
 
     ["scr-wallpaper", "scr-wallpaper-every", "scr-next", "scr-saver", "scr-saver-every", "scr-saver-idle",
-      "scr-source", "scr-order", "scr-shape", "scr-quality"].forEach((id) => { $(id).disabled = screenBusy; });
+      "scr-source"].forEach((id) => { $(id).disabled = screenBusy; });
 
-    renderScreenNames(photos);
+    renderFilter(photos, set.source || "");
     text("scr-count", sc.sourceAway ? `${sc.sourceName || "That computer"} is off. Its photos come back when it is on.`
       : typeof sc.count === "number" ? `${sc.count.toLocaleString()} ${sc.count === 1 ? "photo fits" : "photos fit"}.` : "");
   }
 
-  // Performers, studios and tags: the chosen ones as pills (× takes one out), "+ Add" searches the
-  // library the photos come from.
-  function renderScreenNames(photos) {
-    const box = $("scr-names");
-    const key = JSON.stringify([photos.performers, photos.studios, photos.tags, nameAdding, nameFound, screenBusy]);
-    if (box.dataset.key === key) return;
-    box.dataset.key = key;
-    box.replaceChildren(...NAME_KINDS.map(([kind, field, label]) => {
-      const group = document.createElement("div");
-      group.className = "scr-names__group";
-      const title = document.createElement("p");
-      title.className = "scr-names__label";
-      title.textContent = label;
-      const chips = document.createElement("div");
-      chips.className = "row-actions";
-      (photos[field] || []).forEach((ref) => {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "pill pill--chip";
-        chip.textContent = `${ref.name || `#${ref.id}`} ×`;
-        chip.disabled = screenBusy;
-        chip.setAttribute("aria-label", `Remove ${ref.name || ref.id}`);
-        chip.addEventListener("click", () => saveScreen({ photos: { ...photos, [field]: (photos[field] || []).filter((r) => r.id !== ref.id) } }));
-        chips.append(chip);
-      });
-      if (nameAdding !== kind) {
-        const add = document.createElement("button");
-        add.type = "button";
-        add.className = "pill";
-        add.textContent = "+ Add";
-        add.disabled = screenBusy;
-        add.addEventListener("click", () => { nameAdding = kind; nameFound = []; renderScreen(); searchNames(""); setTimeout(() => { const f = $("scr-name-search"); if (f) f.focus(); }, 0); });
-        chips.append(add);
-      }
-      group.append(title, chips);
-      if (nameAdding === kind) {
-        const input = document.createElement("input");
-        input.type = "text";
-        input.id = "scr-name-search";
-        input.className = "scr-names__search";
-        input.placeholder = `Search ${label.toLowerCase()}`;
-        input.autocomplete = "off";
-        input.spellcheck = false;
-        let timer = 0;
-        input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => searchNames(input.value.trim()), 200); });
-        input.addEventListener("keydown", (event) => { if (event.key === "Escape") { nameAdding = ""; renderScreen(); } });
-        const found = document.createElement("div");
-        found.className = "row-actions";
-        const chosen = new Set((photos[field] || []).map((r) => r.id));
-        nameFound.filter((item) => !chosen.has(item.id)).forEach((item) => {
-          const pick = document.createElement("button");
-          pick.type = "button";
-          pick.className = "pill";
-          pick.textContent = typeof item.albums === "number" ? `${item.name} · ${item.albums}` : item.name;
-          pick.addEventListener("click", () => {
-            nameAdding = "";
-            saveScreen({ photos: { ...photos, [field]: [...(photos[field] || []), { id: item.id, name: item.name }] } });
-          });
-          found.append(pick);
-        });
-        const done = document.createElement("button");
-        done.type = "button";
-        done.className = "link";
-        done.textContent = "Done";
-        done.addEventListener("click", () => { nameAdding = ""; renderScreen(); });
-        found.append(done);
-        group.append(input, found);
-      }
-      return group;
-    }));
-    const search = $("scr-name-search");
-    if (search && document.activeElement !== search && nameAdding) search.focus();
+  // ---- Which photos: the same filter as goonsesh's (built like the website's
+  // filter menu, not a new one). Like FeedFilterPanel there: a short list of
+  // rows, each saying what is set; one opens at a time. Performers, studios and categories open on a
+  // list to tick, most photo albums first with their counts and a search on top; quality, shape and
+  // order are one of a few. The names come from the library the photos come from (screen/names asks
+  // it, another computer's included).
+
+  const SVG = (paths) => `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  const ICON = {
+    user: SVG('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+    film: SVG('<rect x="2" y="2" width="20" height="20" rx="2.18"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>'),
+    tag: SVG('<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><path d="M7 7h.01"/>'),
+    monitor: SVG('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+    shape: SVG('<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>'),
+    order: SVG('<path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>'),
+    chevron: SVG('<path d="M6 9l6 6 6-6"/>'),
+    check: SVG('<path d="M20 6L9 17l-5-5"/>'),
+    search: SVG('<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>'),
+    x: SVG('<path d="M18 6L6 18M6 6l12 12"/>'),
+  };
+  const FILTER_NAMES = [
+    { id: "performer", field: "performers", label: "Performers", noun: "performers", icon: ICON.user },
+    { id: "studio", field: "studios", label: "Studios", noun: "studios", icon: ICON.film },
+    { id: "tag", field: "tags", label: "Categories", noun: "categories", icon: ICON.tag },
+  ];
+  const FILTER_CHOICES = [
+    { id: "quality", field: "quality", label: "Quality", icon: ICON.monitor, none: "any", fallback: "1080",
+      options: [["any", "Any"], ["360", "360p"], ["480", "480p"], ["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["2160", "4K"]],
+      note: "Only photos at least this sharp." },
+    { id: "shape", field: "orientation", label: "Shape", icon: ICON.shape, none: "any", fallback: "landscape",
+      options: [["landscape", "Landscape"], ["portrait", "Portrait"], ["any", "Any"]],
+      note: "Photos of another shape are skipped." },
+    { id: "order", field: "order", label: "Order", icon: ICON.order, none: "random", fallback: "random",
+      options: [["random", "Random photos"], ["galleries", "Galleries in order"]],
+      note: "Galleries in order: a gallery that fits is picked at random and its photos come one after the other. Photos of another shape or quality are skipped." },
+  ];
+  const FILTER_PAGE = 24;
+
+  let filterOpen = "";        // the open row: performer, studio, tag, quality, shape or order
+  let filterQuery = "";       // the search in an open names row
+  let filterFound = null;     // what the search found (null: no search)
+  let filterLists = {};       // per kind of name: { items, page, hasMore, loading }, most albums first
+  let filterFrom = null;      // the library the lists came from: new lists when it changes
+  let filterSearchTimer = 0;
+  let filterDom = null;
+
+  const currentPhotos = () => ((screenState && screenState.settings && screenState.settings.photos) || {});
+  const choiceValue = (def, photos) => {
+    const value = String(photos[def.field] || def.fallback);
+    return def.options.some(([key]) => key === value) ? value : def.fallback;
+  };
+
+  function el(tag, className, html) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (html) node.innerHTML = html;
+    return node;
   }
 
-  async function searchNames(query) {
-    const kind = nameAdding;
-    if (!kind) return;
-    try {
-      const params = new URLSearchParams({ type: kind, q: query, counts: "1" });
-      const data = await api(`screen/names?${params}`);
-      if (nameAdding !== kind) return;
-      nameFound = (data.items || []).slice(0, 12);
-    } catch (error) {
-      nameFound = [];
-    }
-    const box = $("scr-names");
-    const value = $("scr-name-search") ? $("scr-name-search").value : "";
-    box.dataset.key = "";
+  // The rows are made once; each render only says what is set, so the search keeps its focus.
+  function filterSection(def) {
+    const wrap = el("div", "filter__section");
+    const row = el("div", "filter__row");
+    const main = el("button", "filter__rowMain");
+    main.type = "button";
+    const value = el("span", "filter__rowValue");
+    const label = el("span", "filter__rowLabel");
+    label.textContent = def.label;
+    main.append(el("span", "filter__rowIcon", def.icon), label, value, el("span", "filter__rowChevron", ICON.chevron));
+    main.addEventListener("click", () => openFilter(def.id));
+    const clear = el("button", "filter__rowClear", ICON.x);
+    clear.type = "button";
+    clear.title = "Clear";
+    clear.setAttribute("aria-label", `Clear ${def.label.toLowerCase()}`);
+    clear.addEventListener("click", () => {
+      const photos = currentPhotos();
+      saveScreen({ photos: { ...photos, [def.field]: def.options ? def.none : [] } });
+    });
+    row.append(main, clear);
+    const body = el("div", "filter__body");
+    wrap.append(row, body);
+    return { def, wrap, main, value, clear, body };
+  }
+
+  function buildFilter() {
+    const box = $("scr-filter");
+    const sections = {};
+    FILTER_NAMES.forEach((def) => {
+      const part = filterSection(def);
+      const search = el("label", "filter__search");
+      const input = el("input");
+      input.type = "text";
+      input.placeholder = `Search ${def.noun}…`;
+      input.setAttribute("aria-label", `Search ${def.noun}`);
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      const wipe = el("button", "filter__searchClear", ICON.x);
+      wipe.type = "button";
+      wipe.setAttribute("aria-label", "Clear search");
+      input.addEventListener("input", () => {
+        filterQuery = input.value;
+        clearTimeout(filterSearchTimer);
+        filterSearchTimer = setTimeout(searchFilter, 220);
+        renderScreen();
+      });
+      input.addEventListener("keydown", (event) => { if (event.key === "Escape") openFilter(def.id); });
+      wipe.addEventListener("click", () => {
+        input.value = "";
+        filterQuery = "";
+        filterFound = null;
+        renderScreen();
+        input.focus();
+      });
+      search.append(el("span", "filter__searchIcon", ICON.search), input, wipe);
+      const list = el("div", "filter__options");
+      part.body.append(search, list);
+      Object.assign(part, { input, wipe, list });
+      sections[def.id] = part;
+    });
+    FILTER_CHOICES.forEach((def) => {
+      const part = filterSection(def);
+      const segments = el("div", "filter__segments");
+      segments.style.gridTemplateColumns = `repeat(${def.options.length}, 1fr)`;
+      part.buttons = def.options.map(([key, text]) => {
+        const button = el("button", "filter__rung");
+        button.type = "button";
+        button.textContent = text;
+        button.addEventListener("click", () => saveScreen({ photos: { ...currentPhotos(), [def.field]: key } }));
+        segments.append(button);
+        return [key, button];
+      });
+      const note = el("p", "filter__note");
+      note.textContent = def.note;
+      part.body.append(segments, note);
+      sections[def.id] = part;
+    });
+    const names = el("div", "filter__group");
+    FILTER_NAMES.forEach((def) => names.append(sections[def.id].wrap));
+    const choices = el("div", "filter__group");
+    FILTER_CHOICES.forEach((def) => choices.append(sections[def.id].wrap));
+    box.replaceChildren(names, choices);
+    filterDom = sections;
+  }
+
+  function openFilter(id) {
+    filterOpen = filterOpen === id ? "" : id;
+    filterQuery = "";
+    filterFound = null;
+    clearTimeout(filterSearchTimer);
+    const part = filterDom && filterDom[id];
+    if (part && part.input) part.input.value = "";
+    if (filterOpen && FILTER_NAMES.some((def) => def.id === filterOpen) && !filterLists[filterOpen]) loadFilterList(filterOpen, false);
     renderScreen();
-    const field = $("scr-name-search");
-    if (field) { field.value = value; field.focus(); }
+    if (filterOpen && part && part.input) part.input.focus();
+  }
+
+  async function loadFilterList(kind, more) {
+    const list = filterLists[kind] || { items: [], page: 0, hasMore: true, loading: false };
+    if (list.loading || (more && !list.hasMore)) return;
+    filterLists[kind] = list;
+    list.loading = true;
+    renderScreen();
+    const page = more ? list.page + 1 : 1;
+    try {
+      const data = await api(`screen/names?${new URLSearchParams({ type: kind, page: String(page), per_page: String(FILTER_PAGE) })}`);
+      if (filterLists[kind] !== list) return;
+      list.items = more ? [...list.items, ...(data.items || [])] : (data.items || []);
+      list.page = page;
+      list.hasMore = !!data.hasMore;
+      list.error = "";
+    } catch (error) {
+      list.error = error.message;
+      list.hasMore = false;
+    }
+    list.loading = false;
+    renderScreen();
+  }
+
+  async function searchFilter() {
+    const kind = filterOpen;
+    const query = filterQuery.trim();
+    if (!query) {
+      filterFound = null;
+      renderScreen();
+      return;
+    }
+    let found = [];
+    try {
+      const data = await api(`screen/names?${new URLSearchParams({ type: kind, q: query, per_page: String(FILTER_PAGE) })}`);
+      found = data.items || [];
+    } catch (error) { /* nothing found */ }
+    if (filterOpen !== kind || filterQuery.trim() !== query) return;
+    filterFound = found;
+    renderScreen();
+  }
+
+  function toggleName(def, item) {
+    const photos = currentPhotos();
+    const chosen = photos[def.field] || [];
+    const id = Number(item.id);
+    const next = chosen.some((ref) => Number(ref.id) === id)
+      ? chosen.filter((ref) => Number(ref.id) !== id)
+      : [...chosen, { id, name: item.name }];
+    saveScreen({ photos: { ...photos, [def.field]: next } });
+  }
+
+  function nameOption(def, item, on) {
+    const button = el("button", on ? "filter__option is-on" : "filter__option");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(on));
+    button.disabled = screenBusy;
+    const name = el("span", "filter__optionName");
+    name.textContent = item.name || `#${item.id}`;
+    button.append(name);
+    const count = Number(item.albums);
+    if (count > 0) {
+      const counted = el("span", "filter__optionCount");
+      counted.textContent = count >= 1000 ? `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(count);
+      button.append(counted);
+    }
+    button.append(el("span", "filter__optionCheck", ICON.check));
+    button.addEventListener("click", () => toggleName(def, item));
+    return button;
+  }
+
+  function renderFilter(photos, from) {
+    if (!filterDom) buildFilter();
+    if (filterFrom !== from) {
+      // Another library: its own names.
+      filterFrom = from;
+      filterLists = {};
+      filterFound = null;
+      if (FILTER_NAMES.some((def) => def.id === filterOpen)) loadFilterList(filterOpen, false);
+    }
+    FILTER_NAMES.forEach((def) => {
+      const part = filterDom[def.id];
+      const chosen = photos[def.field] || [];
+      const open = filterOpen === def.id;
+      part.wrap.classList.toggle("is-open", open);
+      part.main.setAttribute("aria-expanded", String(open));
+      const names = chosen.map((ref) => ref.name || `#${ref.id}`);
+      part.value.textContent = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0] || "Any";
+      part.value.classList.toggle("is-set", names.length > 0);
+      part.clear.hidden = !names.length;
+      part.clear.disabled = screenBusy;
+      part.body.hidden = !open;
+      if (!open) return;
+      part.wipe.hidden = !filterQuery;
+      const picked = new Set(chosen.map((ref) => Number(ref.id)));
+      const rows = [];
+      if (filterQuery.trim()) {
+        if (filterFound === null) rows.push(el("p", "filter__empty", "…"));
+        else if (!filterFound.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: "Nothing found." }));
+        else filterFound.forEach((item) => rows.push(nameOption(def, item, picked.has(Number(item.id)))));
+      } else {
+        const list = filterLists[def.id] || { items: [], loading: true };
+        // What is chosen first, then the rest by albums.
+        chosen.forEach((ref) => rows.push(nameOption(def, ref, true)));
+        list.items.filter((item) => !picked.has(Number(item.id))).forEach((item) => rows.push(nameOption(def, item, false)));
+        if (list.loading) rows.push(el("p", "filter__empty", "…"));
+        else if (list.error && !rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: list.error }));
+        else if (!rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: "No photo albums with these yet." }));
+        else if (list.hasMore) {
+          const more = el("button", "filter__more");
+          more.type = "button";
+          more.textContent = "Show more";
+          more.addEventListener("click", () => loadFilterList(def.id, true));
+          rows.push(more);
+        }
+      }
+      // Keep the list where it was scrolled to.
+      const top = part.list.scrollTop;
+      part.list.replaceChildren(...rows);
+      part.list.scrollTop = top;
+    });
+    FILTER_CHOICES.forEach((def) => {
+      const part = filterDom[def.id];
+      const value = choiceValue(def, photos);
+      const open = filterOpen === def.id;
+      part.wrap.classList.toggle("is-open", open);
+      part.main.setAttribute("aria-expanded", String(open));
+      part.value.textContent = (def.options.find(([key]) => key === value) || [value, value])[1];
+      part.value.classList.toggle("is-set", value !== def.none);
+      // Order has no "nothing set": random is a choice too.
+      part.clear.hidden = def.id === "order" || value === def.none;
+      part.clear.disabled = screenBusy;
+      part.body.hidden = !open;
+      part.buttons.forEach(([key, button]) => {
+        button.classList.toggle("is-on", key === value);
+        button.setAttribute("aria-pressed", String(key === value));
+        button.disabled = screenBusy;
+      });
+    });
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -1254,15 +1450,6 @@
   $("scr-saver-every").addEventListener("change", (event) => saveScreen({ saverEverySeconds: Number(event.target.value) }));
   $("scr-saver-idle").addEventListener("change", (event) => saveScreen({ saverIdleMinutes: Number(event.target.value) }));
   $("scr-source").addEventListener("change", (event) => saveScreen({ source: event.target.value, photos: { orientation: "landscape", quality: "1080" } }));
-  const screenPhotos = () => ((screenState && screenState.settings && screenState.settings.photos) || {});
-  $("scr-order").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), order: event.target.value } }));
-  $("scr-shape").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), orientation: event.target.value } }));
-  $("scr-quality").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), quality: event.target.value } }));
-  $("scr-order-info").addEventListener("click", (event) => {
-    const open = $("scr-order-more").hidden;
-    $("scr-order-more").hidden = !open;
-    event.currentTarget.setAttribute("aria-expanded", String(open));
-  });
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
   $("storage-change").addEventListener("click", () => openPicker("storage"));
   $("other-info").addEventListener("click", (event) => {
