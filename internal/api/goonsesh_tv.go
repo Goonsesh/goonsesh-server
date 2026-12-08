@@ -46,7 +46,7 @@ const (
 )
 
 // The filter keys a channel may keep: the scenes' filter (goonseshSceneQueryFrom, goonseshApplyMarks).
-var goonseshTvFilterKeys = []string{"performer", "studio", "tag", "quality", "liked", "saved", "cum", "gallery", "rating"}
+var goonseshTvFilterKeys = []string{"performer", "studio", "tag", "quality", "quality_max", "liked", "saved", "cum", "gallery", "rating"}
 
 type goonseshTvChannel struct {
 	ID     string `json:"id"`
