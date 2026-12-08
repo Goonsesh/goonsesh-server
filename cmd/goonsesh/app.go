@@ -104,6 +104,21 @@ func runApp(cfg *config.Config) {
 	})
 	goonsesh.AttachWindow(func() { window.Hide() })
 	goonsesh.AttachShowWindow(showWindow)
+	goonsesh.AttachFolderPicker(func(title, start string, hidden bool) (string, error) {
+		dialog := app.Dialog.OpenFile().
+			CanChooseDirectories(true).
+			CanChooseFiles(false).
+			CanCreateDirectories(true).
+			ShowHiddenFiles(hidden).
+			SetTitle(title).
+			SetMessage(title).
+			SetButtonText("Choose").
+			AttachToWindow(window)
+		if start != "" {
+			dialog.SetDirectory(start)
+		}
+		return dialog.PromptForSingleSelection()
+	})
 	// Double-clicking the app again (Finder, Launchpad, Spotlight) brings the window back.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 		showWindow()

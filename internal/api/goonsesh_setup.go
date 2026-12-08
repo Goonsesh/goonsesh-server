@@ -59,6 +59,7 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.Get(goonseshSetupPath+"/state", s.goonseshSetupState(agent))
 		r.Get(goonseshSetupPath+"/folders", goonseshSetupFolders)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stash", goonseshSetupLocateStash)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/pick", goonseshSetupPick)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/finish", s.goonseshSetupFinish(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
@@ -246,6 +247,8 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			"setupDone":      setupDone,
 			// Shown in the desktop app's own window (not a browser tab): "Done" closes it to the menu bar.
 			"inApp": goonsesh.InApp() && requestIsLoopback(r),
+			// The system's folder dialog instead of the window's folder list (goonseshSetupPick).
+			"canPick": goonsesh.CanPickFolder() && requestIsLoopback(r),
 			// Where the app lives once its window is closed.
 			"trayPlace": trayPlace(),
 			"update":    agent.Update(),
@@ -598,6 +601,9 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 		if install == nil {
 			return input, nil, errors.New("The Stash library isn't there any more.")
 		}
+		if install.Kind == goonsesh.KindServer {
+			return serverFolderInput(input, in, install, appSchema)
+		}
 		if install.SchemaVersion > appSchema {
 			return input, nil, errors.New("This Stash is newer than this Goonsesh Server. Update Goonsesh Server, then bring the library over.")
 		}
@@ -691,7 +697,8 @@ func takeOverStashFiles(ctx context.Context, mgr *manager.Manager, install *goon
 func afterGoonseshSetup(mgr *manager.Manager, install *goonsesh.StashInstall) {
 	ctx := context.Background()
 	imported := install != nil
-	if imported {
+	// A Goonsesh Server folder is used where it is: its files are this server's own already.
+	if imported && install.Kind != goonsesh.KindServer {
 		takeOverStashFiles(ctx, mgr, install)
 		// Scrapers and plugins that came along are there now.
 		mgr.RefreshScraperCache()
@@ -793,4 +800,78 @@ func goonseshOtherLibraries(agent *goonsesh.Agent) []goonseshScreenSource {
 		}
 	}
 	return out
+}
+
+// goonseshSetupPick opens the system's folder dialog (Finder, Explorer, the Linux file chooser) on
+// this computer and answers the folder chosen, "" when the member cancelled. The window then goes on
+// as if that folder had been chosen in its own list. Only the desktop app has a dialog, and only a
+// page on this computer may open it: elsewhere the window keeps its folder list.
+func goonseshSetupPick(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Title  string `json:"title"`
+		Start  string `json:"start"`
+		Hidden bool   `json:"hidden"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		return
+	}
+	if !goonsesh.CanPickFolder() || !requestIsLoopback(r) {
+		writeGoonseshJSON(w, http.StatusNotImplemented, map[string]string{"error": "No folder dialog here."})
+		return
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" || len(title) > 200 {
+		title = "Choose a folder"
+	}
+	start := strings.TrimSpace(in.Start)
+	if start != "" {
+		if info, err := os.Stat(start); err != nil || !info.IsDir() {
+			start = ""
+		}
+	}
+	path, err := goonsesh.PickFolder(title, start, in.Hidden)
+	if err != nil {
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "The folder dialog didn't open: " + err.Error()})
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]string{"path": path})
+}
+
+// serverFolderInput sets up with a Goonsesh Server folder as it is (goonsesh/serverfolder.go): its
+// database, previews and pictures stay where they are and are used there; only the settings are made
+// anew in the data folder. Its library folders are as Stash's are: one not on this computer under
+// its name is asked for. None at all is fine: the member adds folders afterwards.
+func serverFolderInput(input manager.SetupInput, in setupFinishInput, install *goonsesh.StashInstall, appSchema uint) (manager.SetupInput, *goonsesh.StashInstall, error) {
+	if install.SchemaVersion > appSchema {
+		return input, nil, errors.New("This library is from a newer Goonsesh Server. Update Goonsesh Server, then choose it again.")
+	}
+	root := install.ServerFolderRoot()
+	input.DatabaseFile = install.DatabaseFile
+	input.GeneratedLocation = install.GeneratedDir
+	input.CacheLocation = filepath.Join(root, "cache")
+	if !install.BlobsInDatabase {
+		input.BlobsLocation = install.BlobsDir
+	}
+	input.StoreBlobsInDatabase = install.BlobsInDatabase
+	for _, folder := range install.Folders {
+		path := folder.Path
+		if folder.Missing {
+			moved, named := in.Moved[folder.Path]
+			if !named {
+				return input, nil, errors.New("Say where this folder is on this computer: " + folder.Path)
+			}
+			if strings.TrimSpace(moved) == "" {
+				continue // left out
+			}
+			path = filepath.Clean(strings.TrimSpace(moved))
+			if info, err := os.Stat(path); !filepath.IsAbs(path) || err != nil || !info.IsDir() {
+				return input, nil, errors.New("This folder can't be used: " + moved)
+			}
+		}
+		input.Stashes = append(input.Stashes, &config.StashConfigInput{
+			Path: path, ExcludeVideo: folder.ExcludeVideo, ExcludeImage: folder.ExcludeImage,
+		})
+	}
+	return input, install, nil
 }
