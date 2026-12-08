@@ -121,6 +121,7 @@
     $("connect-waiting").hidden = !waitingForBrowser;
     $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
     $("signin").disabled = !state.connectURL;
+    $("signin-other").hidden = !state.connectURL || !$("signin-copy").hidden;
     const failing = !!state.agentError && !state.connectURL;
     $("connect-error").hidden = !failing;
     if (failing) $("connect-error").textContent = AGENT_ERRORS[state.agentErrorKind] || AGENT_ERRORS.unavailable;
@@ -850,6 +851,38 @@
   $("scr-open").addEventListener("click", () => openExternal("screen"));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
   $("storage-change").addEventListener("click", () => openPicker("storage"));
+  $("other-info").addEventListener("click", (event) => {
+    const open = $("other-note").hidden;
+    $("other-note").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  // Another browser than the one the app opens: the same sign-in link, to copy. Nothing is opened.
+  $("signin-other").addEventListener("click", async () => {
+    $("connect-error").hidden = true;
+    const result = await api("open", { target: "signin", copy: true }).catch((error) => {
+      text("connect-error", error.message);
+      $("connect-error").hidden = false;
+      return null;
+    });
+    if (!result || !result.url) return;
+    $("signin-url").value = result.url;
+    $("signin-copy").hidden = false;
+    $("signin-other").hidden = true;
+    $("signin-url").select();
+  });
+  $("signin-copy-go").addEventListener("click", async () => {
+    const url = $("signin-url").value;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch (_) {
+      $("signin-url").select();
+      document.execCommand("copy");
+    }
+    text("signin-copy-go", "Copied");
+    setTimeout(() => text("signin-copy-go", "Copy"), 2000);
+    waitingForBrowser = true;
+    render();
+  });
   $("share-info").addEventListener("click", (event) => {
     const open = $("share-note").hidden;
     $("share-note").hidden = !open;

@@ -406,6 +406,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Target string `json:"target"`
+			Copy   bool   `json:"copy"` // only the address, to open in another browser by hand
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
@@ -435,7 +436,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 		// Signing in and the library go to goonsesh as this computer serves it (webapp.go): the member
 		// signs in where they will use it, in whichever browser is theirs.
 		url = onThisComputer(agent, url, in.Target, requestIsLoopback(r), requestHostname(r))
-		if requestIsLoopback(r) && desktop.IsDesktop() {
+		if !in.Copy && requestIsLoopback(r) && desktop.IsDesktop() {
 			desktop.OpenInBrowser(url)
 			writeGoonseshJSON(w, http.StatusOK, map[string]any{"opened": true, "url": url})
 			return
