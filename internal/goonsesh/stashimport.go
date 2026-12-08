@@ -27,6 +27,8 @@ import (
 
 // StashInstall is what the setup screen shows about an existing Stash.
 type StashInstall struct {
+	// KindStash, or KindServer: a Goonsesh Server folder (serverfolder.go), used where it is.
+	Kind            string        `json:"kind"`
 	ConfigFile      string        `json:"configFile"`
 	Location        string        `json:"location"` // the folder, home shortened to ~, for display
 	Folders         []StashFolder `json:"folders"`
@@ -61,6 +63,12 @@ var (
 // config.yml when that is not ~/.stash: beside stash-win.exe, a folder given to a container. It
 // answers the install found there, or nil (and the search stays as it was).
 func SetStashLocation(dir string) *StashInstall {
+	if strings.TrimSpace(dir) == "" { // forget the chosen folder
+		stashLocationMu.Lock()
+		stashLocation = ""
+		stashLocationMu.Unlock()
+		return nil
+	}
 	dir = filepath.Clean(strings.TrimSpace(dir))
 	if !filepath.IsAbs(dir) {
 		return nil
@@ -72,6 +80,13 @@ func SetStashLocation(dir string) *StashInstall {
 			stashLocationMu.Unlock()
 			return install
 		}
+	}
+	// A Goonsesh Server folder: this server's library from an earlier install or another computer.
+	if install, err := readServerFolder(dir); err == nil {
+		stashLocationMu.Lock()
+		stashLocation = dir
+		stashLocationMu.Unlock()
+		return install
 	}
 	return nil
 }
@@ -142,6 +157,14 @@ func plainYAML(value interface{}) interface{} {
 
 // FindStashInstall returns the first Stash install with a readable config and database, or nil.
 func FindStashInstall() *StashInstall {
+	stashLocationMu.RLock()
+	chosen := stashLocation
+	stashLocationMu.RUnlock()
+	if chosen != "" {
+		if install, err := readServerFolder(chosen); err == nil {
+			return install
+		}
+	}
 	for _, candidate := range stashConfigCandidates() {
 		if install, err := readStashInstall(candidate); err == nil && !install.Empty() {
 			return install
@@ -190,6 +213,7 @@ func readStashInstall(configFile string) (*StashInstall, error) {
 		return value
 	}
 	install := &StashInstall{
+		Kind:            KindStash,
 		ConfigFile:      configFile,
 		Location:        displayPath(dir),
 		DatabaseFile:    resolve("database", "stash-go.sqlite"),

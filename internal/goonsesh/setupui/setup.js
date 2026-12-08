@@ -155,7 +155,14 @@
     $("folder-actions").hidden = mode !== "fresh";
     $("back-to-stash").hidden = !stash;
     $("locate-stash").hidden = locating || mode === "";
-    $("locate-stash").textContent = stash ? "My Stash library is somewhere else" : "I use Stash: bring that library over instead";
+    $("locate-stash").textContent = stash ? "My library is somewhere else" : "Bring over a Stash or Goonsesh Server library";
+    // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
+    const server = !!stash && stash.kind === "goonsesh";
+    text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
+    $("stash-facts").hidden = server;
+    $("stash-copied").hidden = server;
+    $("server-note").hidden = !server;
+    text("use-stash", server ? "Use this library" : "Use my Stash library");
 
     if (stash) {
       const parts = [stash.location];
@@ -212,7 +219,7 @@
       return li;
     }));
     const kept = (stash.folders || []).filter((folder) => !folder.missing || moved[folder.path]).length;
-    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || kept === 0;
+    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || (kept === 0 && stash.kind !== "goonsesh");
   }
 
   function renderFolders() {
@@ -249,7 +256,7 @@
 
   // The setup: the files go to the data folder unless the member picks another place.
   function renderStorageStep(locating) {
-    $("storage-step").hidden = mode === "" || locating;
+    $("storage-step").hidden = mode === "" || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
     text("storage-where", placeText(storageChoice || state.storage));
   }
 
@@ -567,7 +574,7 @@
   const PICKER_PURPOSE = {
     settings: "",
     folder: "",
-    stash: "Choose the folder that holds Stash's config.yml. Where that is:",
+    stash: "Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder. Where Stash keeps it:",
     moved: "",
     storage: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
     move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
@@ -590,10 +597,42 @@
     return picking === "settings" || picking === "move" ? "set-error" : "library-error";
   }
 
+  // The title of the system's folder dialog, by what the folder is for.
+  function pickTitle(purpose) {
+    switch (purpose) {
+      case "stash": return "Choose your Stash folder or Goonsesh Server folder";
+      case "storage":
+      case "move": return "Choose where your library's files go";
+      case "moved": return `Where is ${pickingFor} on this computer?`;
+      default: return "Choose a folder with your videos and photos";
+    }
+  }
+
+  // In the app: the system's own dialog (Finder, Explorer, the Linux file chooser). A browser tab
+  // keeps the list below: its folders are on the server's computer.
+  async function pickNative(purpose) {
+    let result;
+    try {
+      result = await api("pick", { title: pickTitle(purpose), hidden: purpose === "stash" });
+    } catch (error) {
+      text(pickerError(), error.message);
+      $(pickerError()).hidden = false;
+      return;
+    }
+    if (!result || !result.path) return; // cancelled
+    browsing = result.path;
+    await choose();
+  }
+
   function openPicker(purpose, forFolder) {
-    placePicker(purpose);
     picking = purpose;
     pickingFor = forFolder || "";
+    if (state && state.canPick) {
+      $(pickerError()).hidden = true;
+      pickNative(purpose);
+      return;
+    }
+    placePicker(purpose);
     const hint = purpose === "moved" ? `Where is ${pickingFor} on this computer?` : PICKER_PURPOSE[purpose];
     text("browser-purpose", hint);
     $("browser-purpose").hidden = !hint;
@@ -704,7 +743,9 @@
     if (typed) browse(typed);
   });
   $("browser-cancel").addEventListener("click", closePicker);
-  $("browser-choose").addEventListener("click", async () => {
+  $("browser-choose").addEventListener("click", () => choose());
+  // The folder in `browsing` is the one: from the list's "Use this folder" or the system's dialog.
+  async function choose() {
     if (!browsing) return;
     if (picking === "stash") {
       try {
@@ -755,7 +796,7 @@
       folders.push(browsing);
     }
     closePicker();
-  });
+  }
   $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "" }));
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {

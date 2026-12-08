@@ -347,3 +347,13 @@ func goonseshStorageCheckBeforeSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	goonseshStorageCheck(w, r)
 }
+
+// The library's folder keeps a copy of the library's settings, so it can be set up again as it is
+// (goonsesh.WriteLibraryFile).
+func init() {
+	config.AfterWrite = func(data []byte, dir string) {
+		if err := goonsesh.WriteLibraryFile(data, dir); err != nil {
+			logger.Warnf("[goonsesh] keeping the library's settings in its folder: %v", err)
+		}
+	}
+}
