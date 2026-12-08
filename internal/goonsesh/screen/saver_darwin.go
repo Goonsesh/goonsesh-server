@@ -152,3 +152,14 @@ func copyTree(src, dst string) error {
 		}
 	})
 }
+
+// saverRunning: macOS shows a screen saver in ScreenSaverEngine (the .saver itself runs in
+// legacyScreenSaver since macOS 14), which runs only while one is on.
+func saverRunning() bool {
+	for _, name := range []string{"ScreenSaverEngine", "legacyScreenSaver"} {
+		if exec.Command("/usr/bin/pgrep", "-x", name).Run() == nil {
+			return true
+		}
+	}
+	return false
+}

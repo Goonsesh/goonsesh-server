@@ -4,9 +4,11 @@
 // The server does all the choosing and sizing. It keeps a folder (see GSSaverFolder) with
 //   photos/*.jpg     ready-made JPEGs, written as a temp file and renamed; a few are replaced every
 //                    few minutes while the saver runs
-//   settings.json    {"everySeconds": 60, "version": 1}
+//   settings.json    {"everySeconds": 60, "version": 1, "order": "shuffle" | "sequence"}
 // and this only shows what is in it: shuffled, one photo every everySeconds, covering the screen,
-// crossfading. Nothing there: black, with one grey line.
+// crossfading. Nothing there: black, with one grey line. "sequence" (galleries in order): by file
+// name instead, oldest first, each after the one shown last; the server adds the next photos of the
+// gallery at the saver's pace while it runs and takes the shown ones away.
 //
 // Built by build.sh with plain clang (ARC, no Xcode project). Every screen (and the small preview
 // in System Settings) gets its own view instance; they pick their photos independently.
@@ -113,11 +115,13 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
 - (NSArray<NSString *> *)photoPaths;
 - (NSString *)nextPathAvoiding:(NSString *)current;  // nil: nothing to show
 + (NSTimeInterval)everySecondsInFolder:(NSString *)folder;
++ (BOOL)sequenceInFolder:(NSString *)folder;
 @end
 
 @implementation GoonseshSaverDeck {
   NSMutableArray<NSString *> *_queue;  // still to come in this round
   NSMutableSet<NSString *> *_shown;    // already came in this round
+  NSString *_lastName;                 // in sequence: the file name handed out last
 }
 
 - (instancetype)initWithFolder:(NSString *)folder {
@@ -140,6 +144,16 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
   double seconds = [every doubleValue];
   if (!isfinite(seconds)) return GSDefaultEvery;
   return MIN(GSMaxEvery, MAX(GSMinEvery, seconds));
+}
+
+// settings.json's order: "sequence" plays the folder by name (galleries in order).
++ (BOOL)sequenceInFolder:(NSString *)folder {
+  NSData *data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:@"settings.json"]];
+  if (!data) return NO;
+  id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  if (![json isKindOfClass:NSDictionary.class]) return NO;
+  id order = ((NSDictionary *)json)[@"order"];
+  return [order isKindOfClass:NSString.class] && [order isEqualToString:@"sequence"];
 }
 
 - (NSArray<NSString *> *)photoPaths {
@@ -165,6 +179,24 @@ static CGImageRef GSCreateImage(NSString *path, CGSize viewPixels) {
 
 - (NSString *)nextPathAvoiding:(NSString *)current {
   NSArray<NSString *> *paths = [self photoPaths];
+  if ([GoonseshSaverDeck sequenceInFolder:_folder]) {
+    // By name: the first after the one handed out last, from the start again at the end.
+    if (paths.count == 0) return nil;
+    NSArray<NSString *> *sorted = [paths sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+      return [a.lastPathComponent compare:b.lastPathComponent];
+    }];
+    NSString *next = sorted.firstObject;
+    if (_lastName) {
+      for (NSString *path in sorted) {
+        if ([path.lastPathComponent compare:_lastName] == NSOrderedDescending) {
+          next = path;
+          break;
+        }
+      }
+    }
+    _lastName = next.lastPathComponent;
+    return next;
+  }
   NSSet<NSString *> *present = [NSSet setWithArray:paths];
   [_queue filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *path, NSDictionary *bindings) {
             return [present containsObject:path];

@@ -6,7 +6,7 @@
 // (%APPDATA%\Goonsesh Server\screensaver):
 //
 //	photos\*.jpg     sized for the main screen, written as temp file + rename, may change any time
-//	settings.json    {"everySeconds": 60, "version": 1}
+//	settings.json    {"everySeconds": 60, "version": 1, "order": "shuffle" | "sequence"}
 //
 // This file is the platform-free part (arguments, folder, listing, shuffle, settings, decoding), so
 // it is tested on any machine; the Win32 windows live in *_windows.go.
@@ -20,6 +20,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,6 +180,36 @@ func ReadSettings(dir string) time.Duration {
 	return min(max(d, minEvery), maxEvery)
 }
 
+// ReadSequence: settings.json asks for the photos by file name, oldest first (galleries in order:
+// the server names them by the time they came and adds the next ones at the saver's pace).
+func ReadSequence(dir string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return false
+	}
+	var s struct {
+		Order string `json:"order"`
+	}
+	return json.Unmarshal(b, &s) == nil && s.Order == "sequence"
+}
+
+// NextInSequence is the first path whose file name comes after last's, the first of all at the end.
+func NextInSequence(paths []string, last string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), paths...)
+	sort.Slice(sorted, func(i, j int) bool { return filepath.Base(sorted[i]) < filepath.Base(sorted[j]) })
+	if last != "" {
+		for _, p := range sorted {
+			if filepath.Base(p) > last {
+				return p
+			}
+		}
+	}
+	return sorted[0]
+}
+
 // Bag shuffles: every photo once per round in random order, then a new round. Photos that appear
 // mid-round join it, photos that vanished are never returned.
 type Bag struct {
@@ -230,6 +261,9 @@ type Picker struct {
 	mu    sync.Mutex
 	bag   *Bag
 	shown map[int]string
+	// In sequence: the file name handed out last (every screen takes the next one).
+	Sequence bool
+	last     string
 }
 
 // NewPicker makes a picker with a time-seeded bag.
@@ -242,11 +276,25 @@ func NewPicker(seed int64) *Picker {
 func (p *Picker) Pick(paths []string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.Sequence {
+		next := NextInSequence(paths, p.last)
+		if next != "" {
+			p.last = filepath.Base(next)
+		}
+		return next
+	}
 	avoid := make(map[string]bool, len(p.shown))
 	for _, s := range p.shown {
 		avoid[s] = true
 	}
 	return p.bag.Next(paths, avoid)
+}
+
+// SetSequence switches the picker to file-name order (settings.json, read at every change).
+func (p *Picker) SetSequence(on bool) {
+	p.mu.Lock()
+	p.Sequence = on
+	p.mu.Unlock()
 }
 
 // Shown records what screen shows now ("" for nothing).

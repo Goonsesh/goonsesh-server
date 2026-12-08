@@ -21,3 +21,5 @@ func wallpaperPath() string { return "" }
 func scrubWallpaper(string) (int, error) { return 0, nil }
 
 func clearOverlay() {}
+
+func saverRunning() bool { return false }

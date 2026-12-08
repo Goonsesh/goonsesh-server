@@ -100,3 +100,12 @@ func wallpaperPath() string {
 func scrubWallpaper(string) (int, error) { return 0, nil }
 
 func clearOverlay() {}
+
+const spiGetScreenSaverRunning = 0x0072
+
+// saverRunning asks Windows whether a screen saver runs now.
+func saverRunning() bool {
+	var running int32
+	ok, _, _ := procSystemParametersInfoW.Call(uintptr(spiGetScreenSaverRunning), 0, uintptr(unsafe.Pointer(&running)), 0)
+	return ok != 0 && running != 0
+}

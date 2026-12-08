@@ -249,3 +249,12 @@ func OpenSaverSettings() error {
 	}
 	return openSaverSettings()
 }
+
+// SaverRunning says whether a screen saver shows right now. Galleries in order fill the saver's
+// folder at its own pace while it runs (goonsesh_screen.go keepSaver); false where it cannot be told.
+func SaverRunning() bool {
+	if saverSupport() != "" {
+		return false
+	}
+	return saverRunning()
+}

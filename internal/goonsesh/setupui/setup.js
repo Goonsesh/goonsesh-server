@@ -397,6 +397,8 @@
     $("set-login-row").hidden = home.startAtLogin === undefined;
     $("set-login").checked = !!home.startAtLogin;
     $("set-scan").checked = !!home.autoScan;
+    $("set-covers").checked = home.autoCovers !== false;
+    $("set-covers-row").hidden = !!home.libraryOf;
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -690,9 +692,10 @@
     text("md-add", mdBusy === "add" ? "Trying the key…" : "Add");
   }
 
-  // ---- Screen: library photos as background and in the screen saver ----
-  // Which photos, how often and from where is chosen on goonsesh.com's computer page, beside My
-  // Library's other filters; the window only says what is on and opens that page.
+  // ---- Screen: library photos as background and in the screensaver ----
+  // Everything about it is chosen here: when, which photos (names, shape, size),
+  // from which computer, and whether galleries come in order. The server keeps the one copy
+  // (goonsesh_screen.go).
 
   let screenLoadedAt = 0;
 
@@ -709,18 +712,179 @@
     render();
   }
 
+  const WALLPAPER_EVERY = [[1, "minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "hour"], [180, "3 hours"], [1440, "day"]];
+  const SAVER_EVERY = [[3, "3 seconds"], [5, "5 seconds"], [8, "8 seconds"], [12, "12 seconds"], [20, "20 seconds"], [60, "minute"]];
+  const SAVER_IDLE = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"]];
+  const NAME_KINDS = [["performer", "performers", "Performers"], ["studio", "studios", "Studios"], ["tag", "tags", "Tags"]];
+  let screenBusy = false;
+  let nameAdding = "";       // the kind whose search is open
+  let nameFound = [];        // its suggestions
+
+  function fillSelect(id, options, value) {
+    const select = $(id);
+    const key = options.map((o) => o[0]).join(",");
+    if (select.dataset.key !== key) {
+      select.dataset.key = key;
+      select.replaceChildren(...options.map(([v, label]) => {
+        const option = document.createElement("option");
+        option.value = String(v);
+        option.textContent = label;
+        return option;
+      }));
+    }
+    select.value = String(value);
+  }
+
+  async function saveScreen(change) {
+    screenBusy = true;
+    $("set-error").hidden = true;
+    renderScreen();
+    try {
+      screenState = await api("screen", change);
+    } catch (error) {
+      text("set-error", error.message);
+      $("set-error").hidden = false;
+    }
+    screenBusy = false;
+    render();
+  }
+
   function renderScreen() {
     const sc = screenState;
     const shown = !!(sc && sc.allowed && sc.screen && sc.support && (sc.support.wallpaper || sc.support.saver));
     $("set-menu-screen-row").hidden = !shown;
     if (!shown) return;
     const set = sc.settings || {};
-    const wallpaper = !!(set.wallpaper && sc.support.wallpaper);
-    const saver = !!(set.saver && sc.support.saver);
-    const note = wallpaper && saver ? "As background and in the screensaver."
-      : wallpaper ? "As background." : saver ? "In the screensaver." : "Off";
-    text("scr-note", note);
-    text("set-menu-screen", note);
+    const support = sc.support || {};
+    const photos = set.photos || {};
+    const wallpaper = !!(set.wallpaper && support.wallpaper);
+    const saver = !!(set.saver && support.saver);
+    text("set-menu-screen", wallpaper && saver ? "Background and screensaver"
+      : wallpaper ? "Background" : saver ? "Screensaver" : "Off");
+
+    $("scr-wallpaper-row").hidden = !support.wallpaper;
+    $("scr-wallpaper").checked = wallpaper;
+    text("scr-wallpaper-note", wallpaper ? "Your own background comes back when this is off." : "");
+    $("scr-wallpaper-every-row").hidden = !wallpaper;
+    fillSelect("scr-wallpaper-every", WALLPAPER_EVERY, set.wallpaperEveryMinutes || 15);
+
+    $("scr-saver-row").hidden = !support.saver;
+    $("scr-saver").checked = saver;
+    $("scr-saver-open").hidden = !saver || support.saverIdle !== "system";
+    text("scr-saver-note", !saver ? ""
+      : support.saverIdle === "system" ? "Pick Goonsesh once in the screensaver settings."
+      : sc.saver && sc.saver.chosen === false ? "Another screensaver is chosen." : "");
+    $("scr-saver-every-row").hidden = !saver;
+    fillSelect("scr-saver-every", SAVER_EVERY, set.saverEverySeconds || 8);
+    $("scr-saver-idle-row").hidden = !saver || support.saverIdle !== "here";
+    fillSelect("scr-saver-idle", SAVER_IDLE, set.saverIdleMinutes || 5);
+
+    const sources = (sc.sources || []).filter((row) => row.library || row.id === (set.source || ""));
+    $("scr-source-row").hidden = sources.length < 2;
+    fillSelect("scr-source", sources.map((row) => [row.id, row.this ? `${row.name} (this one)` : row.online ? row.name : `${row.name} (off)`]), set.source || "");
+    $("scr-order").value = photos.order === "galleries" ? "galleries" : "random";
+    $("scr-shape").value = photos.orientation || "landscape";
+    $("scr-quality").value = photos.quality || "1080";
+
+    ["scr-wallpaper", "scr-wallpaper-every", "scr-next", "scr-saver", "scr-saver-every", "scr-saver-idle",
+      "scr-source", "scr-order", "scr-shape", "scr-quality"].forEach((id) => { $(id).disabled = screenBusy; });
+
+    renderScreenNames(photos);
+    text("scr-count", sc.sourceAway ? `${sc.sourceName || "That computer"} is off. Its photos come back when it is on.`
+      : typeof sc.count === "number" ? `${sc.count.toLocaleString()} ${sc.count === 1 ? "photo fits" : "photos fit"}.` : "");
+  }
+
+  // Performers, studios and tags: the chosen ones as pills (× takes one out), "+ Add" searches the
+  // library the photos come from.
+  function renderScreenNames(photos) {
+    const box = $("scr-names");
+    const key = JSON.stringify([photos.performers, photos.studios, photos.tags, nameAdding, nameFound, screenBusy]);
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren(...NAME_KINDS.map(([kind, field, label]) => {
+      const group = document.createElement("div");
+      group.className = "scr-names__group";
+      const title = document.createElement("p");
+      title.className = "scr-names__label";
+      title.textContent = label;
+      const chips = document.createElement("div");
+      chips.className = "row-actions";
+      (photos[field] || []).forEach((ref) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "pill pill--chip";
+        chip.textContent = `${ref.name || `#${ref.id}`} ×`;
+        chip.disabled = screenBusy;
+        chip.setAttribute("aria-label", `Remove ${ref.name || ref.id}`);
+        chip.addEventListener("click", () => saveScreen({ photos: { ...photos, [field]: (photos[field] || []).filter((r) => r.id !== ref.id) } }));
+        chips.append(chip);
+      });
+      if (nameAdding !== kind) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "pill";
+        add.textContent = "+ Add";
+        add.disabled = screenBusy;
+        add.addEventListener("click", () => { nameAdding = kind; nameFound = []; renderScreen(); searchNames(""); setTimeout(() => { const f = $("scr-name-search"); if (f) f.focus(); }, 0); });
+        chips.append(add);
+      }
+      group.append(title, chips);
+      if (nameAdding === kind) {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.id = "scr-name-search";
+        input.className = "scr-names__search";
+        input.placeholder = `Search ${label.toLowerCase()}`;
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        let timer = 0;
+        input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => searchNames(input.value.trim()), 200); });
+        input.addEventListener("keydown", (event) => { if (event.key === "Escape") { nameAdding = ""; renderScreen(); } });
+        const found = document.createElement("div");
+        found.className = "row-actions";
+        const chosen = new Set((photos[field] || []).map((r) => r.id));
+        nameFound.filter((item) => !chosen.has(item.id)).forEach((item) => {
+          const pick = document.createElement("button");
+          pick.type = "button";
+          pick.className = "pill";
+          pick.textContent = typeof item.albums === "number" ? `${item.name} · ${item.albums}` : item.name;
+          pick.addEventListener("click", () => {
+            nameAdding = "";
+            saveScreen({ photos: { ...photos, [field]: [...(photos[field] || []), { id: item.id, name: item.name }] } });
+          });
+          found.append(pick);
+        });
+        const done = document.createElement("button");
+        done.type = "button";
+        done.className = "link";
+        done.textContent = "Done";
+        done.addEventListener("click", () => { nameAdding = ""; renderScreen(); });
+        found.append(done);
+        group.append(input, found);
+      }
+      return group;
+    }));
+    const search = $("scr-name-search");
+    if (search && document.activeElement !== search && nameAdding) search.focus();
+  }
+
+  async function searchNames(query) {
+    const kind = nameAdding;
+    if (!kind) return;
+    try {
+      const params = new URLSearchParams({ type: kind, q: query, counts: "1" });
+      const data = await api(`screen/names?${params}`);
+      if (nameAdding !== kind) return;
+      nameFound = (data.items || []).slice(0, 12);
+    } catch (error) {
+      nameFound = [];
+    }
+    const box = $("scr-names");
+    const value = $("scr-name-search") ? $("scr-name-search").value : "";
+    box.dataset.key = "";
+    renderScreen();
+    const field = $("scr-name-search");
+    if (field) { field.value = value; field.focus(); }
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -999,6 +1163,7 @@
   $("set-check").addEventListener("click", () => checkForUpdate(false));
   $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
+  $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
   $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
   $("set-hashes-info").addEventListener("click", (event) => {
     const open = $("set-hashes-more").hidden;
@@ -1010,6 +1175,7 @@
     $("set-error").hidden = true;
     if (settingsPage === "metadata") loadMetadata();
     if (settingsPage === "library") loadLibFolders();
+    if (settingsPage === "screen") loadScreen();
     render();
     window.scrollTo(0, 0);
   }));
@@ -1032,7 +1198,29 @@
     loadMetadata();
   }));
   $("manage").addEventListener("click", () => openExternal("manage"));
-  $("scr-open").addEventListener("click", () => openExternal("screen"));
+  $("scr-wallpaper").addEventListener("change", (event) => saveScreen({ wallpaper: event.target.checked }));
+  $("scr-wallpaper-every").addEventListener("change", (event) => saveScreen({ wallpaperEveryMinutes: Number(event.target.value) }));
+  $("scr-next").addEventListener("click", async () => {
+    screenBusy = true;
+    renderScreen();
+    try { screenState = await api("screen/next", {}); } catch (error) { /* no photo right now */ }
+    screenBusy = false;
+    render();
+  });
+  $("scr-saver").addEventListener("change", (event) => saveScreen({ saver: event.target.checked }));
+  $("scr-saver-open").addEventListener("click", () => api("screen/saver/settings", {}).catch(() => null));
+  $("scr-saver-every").addEventListener("change", (event) => saveScreen({ saverEverySeconds: Number(event.target.value) }));
+  $("scr-saver-idle").addEventListener("change", (event) => saveScreen({ saverIdleMinutes: Number(event.target.value) }));
+  $("scr-source").addEventListener("change", (event) => saveScreen({ source: event.target.value, photos: { orientation: "landscape", quality: "1080" } }));
+  const screenPhotos = () => ((screenState && screenState.settings && screenState.settings.photos) || {});
+  $("scr-order").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), order: event.target.value } }));
+  $("scr-shape").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), orientation: event.target.value } }));
+  $("scr-quality").addEventListener("change", (event) => saveScreen({ photos: { ...screenPhotos(), quality: event.target.value } }));
+  $("scr-order-info").addEventListener("click", (event) => {
+    const open = $("scr-order-more").hidden;
+    $("scr-order-more").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
   $("storage-change").addEventListener("click", () => openPicker("storage"));
   $("other-info").addEventListener("click", (event) => {

@@ -220,6 +220,7 @@
           <p class="text dim" id="set-use-other-note" hidden></p>
           <ul class="rows">
             <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
+            <li id="set-covers-row"><span>Thumbnails from photo sets<small>A video with photos gets one of them as its thumbnail.</small></span><input type="checkbox" class="switch" id="set-covers" aria-label="Thumbnails from photo sets"></li>
             <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
             <li class="rows__slot" id="set-storage-slot" hidden></li>
           </ul>
@@ -252,9 +253,25 @@
         </div>
 
         <div class="set-page" data-page="screen" hidden>
-          <ul class="rows" id="set-screen">
-            <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="pill" id="scr-open">Choose on goonsesh</button></li>
+          <!-- Library photos on this computer's screen, chosen here, no longer on
+               goonsesh.com's computer page. -->
+          <ul class="rows">
+            <li id="scr-wallpaper-row"><span>As background<small id="scr-wallpaper-note"></small></span><input type="checkbox" class="switch" id="scr-wallpaper" aria-label="Photos as background"></li>
+            <li id="scr-wallpaper-every-row"><span>New background every</span><select id="scr-wallpaper-every" aria-label="New background every"></select><button type="button" class="pill" id="scr-next">Next</button></li>
+            <li id="scr-saver-row"><span>As screensaver<small id="scr-saver-note"></small></span><button type="button" class="pill" id="scr-saver-open" hidden>Open settings</button><input type="checkbox" class="switch" id="scr-saver" aria-label="Photos as screensaver"></li>
+            <li id="scr-saver-every-row"><span>New photo every</span><select id="scr-saver-every" aria-label="New photo every"></select></li>
+            <li id="scr-saver-idle-row"><span>Starts after</span><select id="scr-saver-idle" aria-label="Starts after"></select></li>
           </ul>
+          <h2>Which photos</h2>
+          <ul class="rows">
+            <li id="scr-source-row"><span>Photos from</span><select id="scr-source" aria-label="Photos from"></select></li>
+            <li><span>Order <button type="button" class="info" id="scr-order-info" aria-expanded="false" aria-controls="scr-order-more" aria-label="What this means">i</button></span><select id="scr-order" aria-label="Order"><option value="random">Random photos</option><option value="galleries">Galleries in order</option></select></li>
+            <li class="rows__slot" id="scr-order-more" hidden><small>Galleries in order: a gallery that fits is picked at random and its photos come one after the other. Photos of another shape or size are skipped.</small></li>
+            <li><span>Shape</span><select id="scr-shape" aria-label="Shape"><option value="landscape">Landscape</option><option value="portrait">Portrait</option><option value="any">Any shape</option></select></li>
+            <li><span>Size</span><select id="scr-quality" aria-label="Size"><option value="any">Any size</option><option value="720">720p or more</option><option value="1080">1080p or more</option><option value="1440">1440p or more</option><option value="2160">4K</option></select></li>
+          </ul>
+          <div class="scr-names" id="scr-names"></div>
+          <p class="text dim" id="scr-count"></p>
         </div>
 
         <div class="set-page" data-page="computer" hidden>
