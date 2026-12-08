@@ -155,7 +155,14 @@
     $("folder-actions").hidden = mode !== "fresh";
     $("back-to-stash").hidden = !stash;
     $("locate-stash").hidden = locating || mode === "";
-    $("locate-stash").textContent = stash ? "My Stash library is somewhere else" : "I use Stash: bring that library over instead";
+    $("locate-stash").textContent = stash ? "My library is somewhere else" : "Bring over a Stash or Goonsesh Server library";
+    // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
+    const server = !!stash && stash.kind === "goonsesh";
+    text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
+    $("stash-facts").hidden = server;
+    $("stash-copied").hidden = server;
+    $("server-note").hidden = !server;
+    text("use-stash", server ? "Use this library" : "Use my Stash library");
 
     if (stash) {
       const parts = [stash.location];
@@ -212,7 +219,7 @@
       return li;
     }));
     const kept = (stash.folders || []).filter((folder) => !folder.missing || moved[folder.path]).length;
-    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || kept === 0;
+    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || (kept === 0 && stash.kind !== "goonsesh");
   }
 
   function renderFolders() {
@@ -249,7 +256,7 @@
 
   // The setup: the files go to the data folder unless the member picks another place.
   function renderStorageStep(locating) {
-    $("storage-step").hidden = mode === "" || locating;
+    $("storage-step").hidden = mode === "" || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
     text("storage-where", placeText(storageChoice || state.storage));
   }
 
@@ -567,7 +574,7 @@
   const PICKER_PURPOSE = {
     settings: "",
     folder: "",
-    stash: "Choose the folder that holds Stash's config.yml. Where that is:",
+    stash: "Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder. Where Stash keeps it:",
     moved: "",
     storage: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
     move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",

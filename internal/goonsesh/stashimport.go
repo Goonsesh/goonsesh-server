@@ -63,6 +63,12 @@ var (
 // config.yml when that is not ~/.stash: beside stash-win.exe, a folder given to a container. It
 // answers the install found there, or nil (and the search stays as it was).
 func SetStashLocation(dir string) *StashInstall {
+	if strings.TrimSpace(dir) == "" { // forget the chosen folder
+		stashLocationMu.Lock()
+		stashLocation = ""
+		stashLocationMu.Unlock()
+		return nil
+	}
 	dir = filepath.Clean(strings.TrimSpace(dir))
 	if !filepath.IsAbs(dir) {
 		return nil

@@ -386,7 +386,7 @@ func goonseshSetupLocateStash(w http.ResponseWriter, r *http.Request) {
 	install := goonsesh.SetStashLocation(in.Path)
 	if install == nil {
 		writeGoonseshJSON(w, http.StatusNotFound, map[string]string{
-			"error": "No Stash library in this folder. Choose the folder that holds Stash's config.yml.",
+			"error": "No library in this folder. Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder.",
 		})
 		return
 	}
