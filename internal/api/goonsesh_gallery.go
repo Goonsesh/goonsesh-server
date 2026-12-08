@@ -346,15 +346,7 @@ func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {
 // album's photos on average (their short side, as for a scene's picture).
 func goonseshAlbumFilter(query url.Values) *models.GalleryFilterType {
 	filter := &models.GalleryFilterType{ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
-	if ids := goonseshIDs(query["performer"]); len(ids) > 0 {
-		filter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
-	if ids := goonseshIDs(query["studio"]); len(ids) > 0 {
-		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
-	if ids := goonseshIDs(query["tag"]); len(ids) > 0 {
-		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
+	goonseshAlbumNamed(filter, goonseshIDs(query["performer"]), goonseshIDs(query["studio"]), goonseshIDs(query["tag"]))
 	if rating, _ := strconv.Atoi(query.Get("rating")); rating > 0 && rating <= 100 {
 		filter.Rating100 = &models.IntCriterionInput{Value: rating - 1, Modifier: models.CriterionModifierGreaterThan}
 	}
@@ -364,6 +356,33 @@ func goonseshAlbumFilter(query url.Values) *models.GalleryFilterType {
 	return filter
 }
 
+// goonseshAlbumNamed narrows an album filter to the albums credited with these names, every kind
+// given: on the album itself, or on the video it belongs to (the names of a photo
+// set linked to its video, as "Thumbnails from photo sets" links them, are usually on the video
+// only, and the album filter offered nothing). One rule for the album overview, its name lists and
+// the photos on the screen, so what a list offers is what the photos match.
+func goonseshAlbumNamed(f *models.GalleryFilterType, performers, studios, tags []string) {
+	if len(performers)+len(studios)+len(tags) == 0 {
+		return
+	}
+	own := &models.GalleryFilterType{}
+	video := &models.SceneFilterType{}
+	if len(performers) > 0 {
+		own.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
+		video.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
+	}
+	if len(studios) > 0 {
+		own.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
+		video.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
+	}
+	if len(tags) > 0 {
+		own.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
+		video.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
+	}
+	own.Or = &models.GalleryFilterType{ScenesFilter: video}
+	f.And = own
+}
+
 // goonseshAlbumCount is how many albums with pictures have a performer, studio or tag (the album
 // filter's lists).
 func goonseshAlbumCount(ctx context.Context, repo models.Repository, kind string, id int) int {
@@ -371,11 +390,11 @@ func goonseshAlbumCount(ctx context.Context, repo models.Repository, kind string
 	filter := &models.GalleryFilterType{ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
 	switch kind {
 	case "performer":
-		filter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+		goonseshAlbumNamed(filter, ids, nil, nil)
 	case "studio":
-		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+		goonseshAlbumNamed(filter, nil, ids, nil)
 	default:
-		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+		goonseshAlbumNamed(filter, nil, nil, ids)
 	}
 	zero := 0
 	_, n, err := repo.Gallery.Query(ctx, filter, &models.FindFilterType{PerPage: &zero})

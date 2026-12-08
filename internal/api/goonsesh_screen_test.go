@@ -61,7 +61,10 @@ func TestScreenFilterLooksAtTheAlbumToo(t *testing.T) {
 	if f.Performers == nil || len(f.Performers.Value) != 2 || f.Studios == nil {
 		t.Fatalf("the photo's own credits: %+v", f)
 	}
-	if f.Or == nil || f.Or.GalleriesFilter == nil || f.Or.GalleriesFilter.Performers == nil || f.Or.GalleriesFilter.Studios == nil {
+	// …or its album's, on the album itself or on the album's video (goonseshAlbumNamed).
+	album := f.Or.GalleriesFilter
+	if f.Or == nil || album == nil || album.And == nil || album.And.Performers == nil || album.And.Studios == nil ||
+		album.And.Or == nil || album.And.Or.ScenesFilter == nil || album.And.Or.ScenesFilter.Performers == nil {
 		t.Fatalf("or its album's: %+v", f.Or)
 	}
 	for _, branch := range []*models.ImageFilterType{f, f.Or} {

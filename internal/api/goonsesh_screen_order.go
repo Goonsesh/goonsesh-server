@@ -38,21 +38,13 @@ var goonseshGalleryCursors = struct {
 	byKey map[string]*goonseshGalleryCursor
 }{byKey: map[string]*goonseshGalleryCursor{}}
 
-// goonseshScreenGalleryFilter: the galleries the filter's names fit (credited on the gallery, as a
-// set is credited once); no names: every gallery.
+// goonseshScreenGalleryFilter: the galleries the filter's names fit (credited on the gallery or its
+// video, goonseshAlbumNamed); no names: every gallery.
 func goonseshScreenGalleryFilter(q url.Values) *models.GalleryFilterType {
 	f := &models.GalleryFilterType{
 		ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan},
 	}
-	if ids := goonseshIDs(q["performer"]); len(ids) > 0 {
-		f.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
-	if ids := goonseshIDs(q["studio"]); len(ids) > 0 {
-		f.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
-	if ids := goonseshIDs(q["tag"]); len(ids) > 0 {
-		f.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
-	}
+	goonseshAlbumNamed(f, goonseshIDs(q["performer"]), goonseshIDs(q["studio"]), goonseshIDs(q["tag"]))
 	return f
 }
 

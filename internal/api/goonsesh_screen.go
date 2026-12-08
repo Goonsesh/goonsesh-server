@@ -167,7 +167,8 @@ func (p goonseshScreenPhotos) query() url.Values {
 }
 
 // goonseshScreenImageFilter turns that filter into the library's: photos credited themselves, or in
-// an album that is (credits are usually on the album: a set of pictures is credited once).
+// an album that is, itself or through its video (credits are usually on the album or its video: a
+// set of pictures is credited once).
 func goonseshScreenImageFilter(q url.Values) *models.ImageFilterType {
 	base := func() *models.ImageFilterType {
 		f := &models.ImageFilterType{}
@@ -192,19 +193,18 @@ func goonseshScreenImageFilter(q url.Values) *models.ImageFilterType {
 		return base()
 	}
 	own, inAlbum := base(), base()
-	albums := &models.GalleryFilterType{}
 	if len(performers) > 0 {
 		own.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
-		albums.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
 	}
 	if len(studios) > 0 {
 		own.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
-		albums.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
 	}
 	if len(tags) > 0 {
 		own.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
-		albums.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
 	}
+	// The album's names, or its video's (goonseshAlbumNamed).
+	albums := &models.GalleryFilterType{}
+	goonseshAlbumNamed(albums, performers, studios, tags)
 	inAlbum.GalleriesFilter = albums
 	own.Or = inAlbum
 	return own
