@@ -473,6 +473,17 @@ var goonseshQualityFloor = map[int]models.ResolutionEnum{
 	2160: models.ResolutionEnumVrHd,
 }
 
+// goonseshQualityCeiling: the maximum qualities (?quality_max=, member feedback 2026-12-08: nothing
+// above 4K in the Gooncave) — "below the bottom of the next one up", the floor's rungs mirrored.
+var goonseshQualityCeiling = map[int]models.ResolutionEnum{
+	360:  models.ResolutionEnumStandard, // < 480
+	480:  models.ResolutionEnumWebHd,    // < 540
+	720:  models.ResolutionEnumFullHd,   // < 1080
+	1080: models.ResolutionEnumQuadHd,   // < 1440
+	1440: models.ResolutionEnumVrHd,     // < 1920
+	2160: models.ResolutionEnumFiveK,    // < 2560
+}
+
 // goonseshIDs reads a repeated id parameter (?performer=3&performer=9, or 3,9): positive ids only.
 func goonseshIDs(values []string) []string {
 	out := []string{}
@@ -524,7 +535,11 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 	if q := strings.TrimSpace(query.Get("q")); q != "" {
 		filter.Q = &q
 	}
-	sceneFilter := &models.SceneFilterType{}
+	// Only scenes with a video. A Stash scene can be metadata alone (member feedback 2026-12-08: kept
+	// for a gallery's sake, and the players stalled on it); My Library has nothing to show of one.
+	sceneFilter := &models.SceneFilterType{
+		FileCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan},
+	}
 	if ids := goonseshIDs(query["performer"]); len(ids) > 0 {
 		sceneFilter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
 	}
@@ -565,6 +580,12 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 			inner = inner.And
 		}
 		inner.IsMissing = &missing
+	}
+	// The ceiling: a level of its own (the floor already has the Resolution field).
+	if rung, _ := strconv.Atoi(query.Get("quality_max")); goonseshQualityCeiling[rung] != "" {
+		inner.And = &models.SceneFilterType{
+			Resolution: &models.ResolutionCriterionInput{Value: goonseshQualityCeiling[rung], Modifier: models.CriterionModifierLessThan},
+		}
 	}
 	return models.SceneQueryOptions{
 		QueryOptions:  models.QueryOptions{FindFilter: filter, Count: true},
