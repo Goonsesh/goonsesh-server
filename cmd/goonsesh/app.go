@@ -57,6 +57,7 @@ func runApp(cfg *config.Config) {
 			return
 		}
 		window.SetURL(local + "/goonsesh/setup")
+		showInDock(true)
 		window.Show()
 		window.Focus()
 	}
@@ -98,11 +99,21 @@ func runApp(cfg *config.Config) {
 		// Only on first run (or after being disconnected): once set up, the app starts quietly.
 		Hidden: !needsSetup(),
 	})
-	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+	hideWindow := func() {
 		window.Hide()
+		showInDock(false)
+	}
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		hideWindow()
 		e.Cancel()
 	})
-	goonsesh.AttachWindow(func() { window.Hide() })
+	goonsesh.AttachWindow(hideWindow)
+	// First run: the window opens at once, so the app is in the Dock from the start.
+	if needsSetup() {
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			showInDock(true)
+		})
+	}
 	goonsesh.AttachShowWindow(showWindow)
 	goonsesh.AttachFolderPicker(func(title, start string, hidden bool) (string, error) {
 		dialog := app.Dialog.OpenFile().

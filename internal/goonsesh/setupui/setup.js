@@ -365,21 +365,22 @@
     $("scan-now").disabled = !!job;
     $("scan-now").textContent = job ? "Working…" : "Scan now";
 
-    // Hashing for goonsesh: only said while goonsesh asks for it.
-    const hashes = home.fingerprints;
-    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes || !!libraryOf;
-    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
-    $("home-hashes-pause").hidden = !!(hashes && hashes.total > 0 && hashes.done >= hashes.total && !home.fingerprintsPaused);
+    // One "Right now": a scan or other job first, else recognising (hashing for goonsesh) while it has
+    // work left or is paused, else nothing to do (not two blocks for one thing).
+    const hashes = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
+    const hashesDone = !!hashes && hashes.total > 0 && hashes.done >= hashes.total;
+    const hashing = !!hashes && hashes.total > 0 && (!hashesDone || home.fingerprintsPaused);
     $("home-now").hidden = !!libraryOf;
-    if (hashes) {
-      const done = hashes.total > 0 && hashes.done >= hashes.total;
+    $("home-job").parentNode.hidden = !job && !home.stoppedAt && hashing;
+    $("home-hashes").hidden = !hashing;
+    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
+    if (hashing) {
+      const count = `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()}`;
       text("home-hashes-text", home.fingerprintsPaused
-        ? `Paused on this computer. ${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos are done.`
-        : done ? `All ${hashes.total.toLocaleString()} videos are done. goonsesh can find their clips and tags.`
-        : `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos. This runs quietly and can take days for a large library.`);
-      bar("home-hashes-bar", hashes.total > 0 ? hashes.done / hashes.total : 0);
+        ? `Recognising your videos is paused. ${count} done.`
+        : `Recognising your videos: ${count}. Runs quietly, a large library can take days.`);
+      bar("home-hashes-bar", hashes.done / hashes.total);
     }
-    $("premium-note").hidden = !!state.remoteAccess;
     show("home");
   }
 
