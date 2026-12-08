@@ -112,10 +112,13 @@
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
-        <p class="text dim other-hint" id="other-signin" hidden>Is your library on another computer you connected? <button type="button" class="link" id="other-signin-go">Sign in to use it</button></p>
         <p class="error" id="library-error" hidden></p>
       </div>
       <div class="actions" id="choice-actions" hidden>
+        <div class="other-choice" id="other-signin" hidden>
+          <p class="text"><strong>Library on another computer?</strong><br><span class="dim">Use it here too, with its photos on this screen.</span></p>
+          <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
+        </div>
         <button type="button" class="btn btn--primary" id="choose-stash">Yes, bring my library over</button>
         <button type="button" class="btn btn--secondary" id="choose-fresh">No, choose my folders</button>
       </div>
