@@ -22,6 +22,10 @@
   let finishing = false;
   let waitingForBrowser = false;
   let view = "home";        // after setup: "home" | "settings"
+  let settingsPage = "";    // the settings' page open: "" (the list) | "library" | "metadata" | "screen" | "computer" | "account"
+  let metadata = null;      // the Metadata page's state (GET metadata), loaded when it opens
+  let mdAdding = "";        // a known database's id, or "other", while its form is open
+  let mdBusy = "";
   let checked = null;       // what the last look for a newer version found: { update, reached, installing }
   let checking = false;
   let screenState = null;   // the Screen settings (GET screen): fetched when the settings open
@@ -365,21 +369,22 @@
     $("scan-now").disabled = !!job;
     $("scan-now").textContent = job ? "Working…" : "Scan now";
 
-    // Hashing for goonsesh: only said while goonsesh asks for it.
-    const hashes = home.fingerprints;
-    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes || !!libraryOf;
-    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
-    $("home-hashes-pause").hidden = !!(hashes && hashes.total > 0 && hashes.done >= hashes.total && !home.fingerprintsPaused);
+    // One "Right now": a scan or other job first, else recognising (hashing for goonsesh) while it has
+    // work left or is paused, else nothing to do (not two blocks for one thing).
+    const hashes = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
+    const hashesDone = !!hashes && hashes.total > 0 && hashes.done >= hashes.total;
+    const hashing = !!hashes && hashes.total > 0 && (!hashesDone || home.fingerprintsPaused);
     $("home-now").hidden = !!libraryOf;
-    if (hashes) {
-      const done = hashes.total > 0 && hashes.done >= hashes.total;
+    $("home-job").parentNode.hidden = !job && !home.stoppedAt && hashing;
+    $("home-hashes").hidden = !hashing;
+    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
+    if (hashing) {
+      const count = `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()}`;
       text("home-hashes-text", home.fingerprintsPaused
-        ? `Paused on this computer. ${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos are done.`
-        : done ? `All ${hashes.total.toLocaleString()} videos are done. goonsesh can find their clips and tags.`
-        : `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos. This runs quietly and can take days for a large library.`);
-      bar("home-hashes-bar", hashes.total > 0 ? hashes.done / hashes.total : 0);
+        ? `Recognising your videos is paused. ${count} done.`
+        : `Recognising your videos: ${count}. Runs quietly, a large library can take days.`);
+      bar("home-hashes-bar", hashes.done / hashes.total);
     }
-    $("premium-note").hidden = !!state.remoteAccess;
     show("home");
   }
 
@@ -399,14 +404,22 @@
       ? `Looks for new videos every ${home.scanEveryMinutes} minutes.`
       : "Looks for new videos by itself.");
 
-    const wanted = !!home.fingerprintsWanted;
-    $("set-hashes").disabled = !wanted;
-    $("set-hashes").checked = wanted && !home.fingerprintsPaused;
-    text("set-hashes-note", !wanted
-      ? "Turned off in My Library. Nothing is sent."
-      : home.fingerprintsPaused
-        ? "Paused. What goonsesh has stays until you turn it off in My Library."
-        : "Finds clips and tags for your videos. Sends fingerprints and video details, never a video.");
+    // "Share tags with the community": this computer's own switch (sharetags.go), only while the
+    // feature is open to the member.
+    const offered = !!home.shareTagsOffered;
+    $("set-hashes-row").hidden = !!home.libraryOf || !offered;
+    $("set-hashes").checked = !!home.shareTags;
+    text("set-hashes-note", home.shareTags && home.fingerprintsPaused ? "Paused on this computer." : "");
+
+    // The list, or one page of it.
+    const pages = { library: "Library", metadata: "Tags and metadata", screen: "Screen", computer: "This computer", account: "Account" };
+    text("set-title", pages[settingsPage] || "Settings");
+    $("set-menu").hidden = !!settingsPage;
+    document.querySelectorAll(".set-page").forEach((page) => { page.hidden = page.dataset.page !== settingsPage; });
+    $("set-menu-metadata-row").hidden = !!home.libraryOf;
+    text("set-menu-library", home.libraryOf ? `Uses ${home.libraryOf}'s library` : "Folders, scans, library files");
+    text("set-menu-account", state.ownerName ? `@${state.ownerName}` : "");
+    renderMetadata();
 
     renderScreen();
     renderLibrarySettings();
@@ -495,7 +508,7 @@
 
     const folders = libraryOf ? [] : (libFolders || []);
     const list = $("set-folders");
-    const key = folders.map((f) => `${f.path}|${f.missing ? 1 : 0}`).join(";") + `#${confirming}`;
+    const key = folders.map((f) => `${f.path}|${f.missing ? 1 : 0}|${f.photos ? 1 : 0}`).join(";") + `#${confirming}`;
     if (list.dataset.key !== key) {
       list.dataset.key = key;
       list.replaceChildren(...folders.map((folder) => {
@@ -505,6 +518,38 @@
         const small = document.createElement("small");
         small.textContent = folder.missing ? `${folder.path} (not found)` : folder.path;
         span.append(small);
+        // Whether its pictures become galleries, and a scan of just this folder.
+        const photos = document.createElement("label");
+        photos.className = "folder-photos";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = !!folder.photos;
+        box.addEventListener("change", async () => {
+          try {
+            await api("libfolders/settings", { path: folder.path, photos: box.checked });
+          } catch (error) {
+            box.checked = !box.checked;
+            text("set-error", error.message);
+            $("set-error").hidden = false;
+          }
+          loadLibFolders();
+        });
+        photos.append(box, " Photos too");
+        span.append(photos);
+        const scan = document.createElement("button");
+        scan.type = "button";
+        scan.className = "pill";
+        scan.textContent = "Scan";
+        scan.disabled = !!folder.missing || !!state.job;
+        scan.addEventListener("click", async () => {
+          try {
+            await api("libfolders/scan", { path: folder.path });
+          } catch (error) {
+            text("set-error", error.message);
+            $("set-error").hidden = false;
+          }
+          refresh();
+        });
         const remove = document.createElement("button");
         remove.type = "button";
         const asking = confirming === `remove:${folder.path}`;
@@ -520,7 +565,7 @@
           loadLibFolders();
           refresh();
         }));
-        li.append(span, remove);
+        li.append(span, scan, remove);
         return li;
       }));
     }
@@ -541,6 +586,108 @@
     } else {
       $("set-use-other-note").hidden = true;
     }
+  }
+
+  // ---- Tags and metadata (here, no longer on goonsesh.com's computer page) ----
+
+  async function loadMetadata() {
+    try {
+      metadata = await api("metadata");
+    } catch (error) {
+      metadata = null;
+    }
+    render();
+  }
+
+  function mdNote(message) {
+    text("md-note", message);
+    $("md-note").hidden = !message;
+  }
+
+  async function metadataPost(what, path, body, done) {
+    mdBusy = what;
+    mdNote("");
+    renderMetadata();
+    try {
+      const answer = await api(path, body);
+      if (answer && answer.sources) metadata = answer;
+      if (done) done(answer);
+    } catch (error) {
+      mdNote(error.message || "Couldn't save that.");
+    }
+    mdBusy = "";
+    renderMetadata();
+  }
+
+  function renderMetadata() {
+    const view = metadata;
+    const ready = !!view;
+    $("md-automatic").disabled = !ready || !!mdBusy;
+    $("md-filenames").disabled = !ready || !!mdBusy;
+    $("md-lookup").disabled = !ready || !!mdBusy || !!(view && view.running);
+    if (!ready) return;
+    $("md-automatic").checked = !!view.automatic;
+    $("md-filenames").checked = !!view.fileNames;
+    text("md-lookup", view.running ? "Looking up…" : "Look up");
+    const counts = view.counts || {};
+    text("md-summary", counts.scenes && (counts.asked || counts.found)
+      ? `${(counts.found || 0).toLocaleString()} of ${counts.scenes.toLocaleString()} videos found.`
+      : "Asks again about every video.");
+
+    const sources = view.sources || [];
+    const list = $("md-sources");
+    const key = sources.map((src) => src.endpoint).join(";") + `#${confirming}#${mdBusy}`;
+    if (list.dataset.key !== key) {
+      list.dataset.key = key;
+      list.replaceChildren(...sources.map((source) => {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        span.textContent = source.name;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        const asking = confirming === `md:${source.endpoint}`;
+        remove.className = asking ? "pill pill--danger" : "pill";
+        remove.textContent = asking ? "Remove?" : "Remove";
+        remove.disabled = !!mdBusy;
+        remove.addEventListener("click", () => confirmOnce(`md:${source.endpoint}`, () =>
+          metadataPost("remove", "metadata/sources/delete", { endpoint: source.endpoint })));
+        li.append(span, remove);
+        return li;
+      }));
+    }
+    $("md-sources").hidden = sources.length === 0;
+
+    const added = new Set(sources.map((src) => String(src.endpoint).toLowerCase()));
+    const offers = (view.known || []).filter((known) => !added.has(String(known.endpoint).toLowerCase()));
+    const box = $("md-offers");
+    const offerKey = offers.map((o) => o.id).join(";") + `#${mdAdding}`;
+    if (box.dataset.key !== offerKey) {
+      box.dataset.key = offerKey;
+      box.replaceChildren(...[...offers, { id: "other", name: "Another one" }].map((offer) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "pill";
+        button.textContent = `+ ${offer.name}`;
+        button.addEventListener("click", () => {
+          mdAdding = offer.id;
+          $("md-endpoint").value = "";
+          $("md-key").value = "";
+          mdNote("");
+          renderMetadata();
+          (offer.id === "other" ? $("md-endpoint") : $("md-key")).focus();
+        });
+        return button;
+      }));
+    }
+    $("md-offers").hidden = !!mdAdding;
+    const offer = offers.find((known) => known.id === mdAdding);
+    $("md-form").hidden = !mdAdding;
+    $("md-endpoint-field").hidden = !!offer;
+    text("md-key-label", offer ? `Your ${offer.name} key` : "Your key");
+    $("md-site").hidden = !offer;
+    if (offer) text("md-site", `On your account page at ${String(offer.site || "").replace(/^https:\/\//, "")}.`);
+    $("md-add").disabled = mdBusy === "add";
+    text("md-add", mdBusy === "add" ? "Trying the key…" : "Add");
   }
 
   // ---- Screen: library photos as background and in the screen saver ----
@@ -565,13 +712,15 @@
   function renderScreen() {
     const sc = screenState;
     const shown = !!(sc && sc.allowed && sc.screen && sc.support && (sc.support.wallpaper || sc.support.saver));
-    $("set-screen").hidden = !shown;
+    $("set-menu-screen-row").hidden = !shown;
     if (!shown) return;
     const set = sc.settings || {};
     const wallpaper = !!(set.wallpaper && sc.support.wallpaper);
     const saver = !!(set.saver && sc.support.saver);
-    text("scr-note", wallpaper && saver ? "As background and in the screen saver."
-      : wallpaper ? "As background." : saver ? "In the screen saver." : "Off");
+    const note = wallpaper && saver ? "As background and in the screensaver."
+      : wallpaper ? "As background." : saver ? "In the screensaver." : "Off";
+    text("scr-note", note);
+    text("set-menu-screen", note);
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -806,6 +955,7 @@
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     view = view === "settings" ? "home" : "settings";
+    settingsPage = "";
     if (view === "settings") {
       loadScreen();
       loadLibFolders();
@@ -819,6 +969,9 @@
     } else if (state && !state.setupDone) {
       mode = "";
       chosen = true;
+    } else if (view === "settings" && settingsPage) {
+      settingsPage = "";
+      $("set-error").hidden = true;
     } else {
       view = "home";
     }
@@ -846,7 +999,38 @@
   $("set-check").addEventListener("click", () => checkForUpdate(false));
   $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
-  $("set-hashes").addEventListener("change", (event) => saveSetting({ fingerprintsPaused: !event.target.checked }, event.target));
+  $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
+  $("set-hashes-info").addEventListener("click", (event) => {
+    const open = $("set-hashes-more").hidden;
+    $("set-hashes-more").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  document.querySelectorAll(".set-menu__item").forEach((item) => item.addEventListener("click", () => {
+    settingsPage = item.dataset.page;
+    $("set-error").hidden = true;
+    if (settingsPage === "metadata") loadMetadata();
+    if (settingsPage === "library") loadLibFolders();
+    render();
+    window.scrollTo(0, 0);
+  }));
+  $("md-cancel").addEventListener("click", () => { mdAdding = ""; renderMetadata(); });
+  $("md-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const offer = ((metadata && metadata.known) || []).find((known) => known.id === mdAdding);
+    const endpoint = offer ? offer.endpoint : $("md-endpoint").value.trim();
+    const apiKey = $("md-key").value.trim();
+    if (!endpoint || !apiKey) return;
+    metadataPost("add", "metadata/sources", { endpoint, apiKey }, () => {
+      mdAdding = "";
+      mdNote("Added. Your videos are being looked up now.");
+    });
+  });
+  $("md-automatic").addEventListener("change", (event) => metadataPost("switch", "metadata/settings", { automatic: event.target.checked }));
+  $("md-filenames").addEventListener("change", (event) => metadataPost("switch", "metadata/settings", { fileNames: event.target.checked }));
+  $("md-lookup").addEventListener("click", () => metadataPost("lookup", "metadata/lookup", { again: true }, (answer) => {
+    mdNote(answer && answer.started ? "Looking your videos up." : "Already looking them up.");
+    loadMetadata();
+  }));
   $("manage").addEventListener("click", () => openExternal("manage"));
   $("scr-open").addEventListener("click", () => openExternal("screen"));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
