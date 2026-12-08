@@ -165,6 +165,8 @@ h1 {
 }
 .info[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
 .rows li.rows__slot > small { display: block; color: var(--dim); font-size: 0.8rem; line-height: 1.45; }
+/* Sentences, not paths: words stay whole. */
+.share-step li { word-break: normal; overflow-wrap: normal; }
 .rows li.rows__slot .picker { margin-top: 4px; }
 
 .picker { margin: 14px 0 0; }

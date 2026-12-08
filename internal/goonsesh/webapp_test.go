@@ -212,3 +212,46 @@ func TestThePageThisComputerServesMayAskItsLibrary(t *testing.T) {
 		t.Error("servesWebAppAt")
 	}
 }
+
+func TestALiveDevServerIsPassedThroughAsItIsNowNothingKept(t *testing.T) {
+	source := &fakeGoonseshSite{asked: map[string]int{}, files: map[string]string{
+		"/app.html":            buildOne,
+		"/static/js/bundle.js": "console.log(1)",
+	}}
+	server := httptest.NewServer(source)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	agent := &Agent{opts: Options{Port: 9977, WebPort: 9978, WebAppSource: server.URL, WebAppLive: true}, state: &State{ServerID: "srv1", OwnerName: "alice"}}
+	web := NewWebApp(agent, dir)
+	page := get(t, web, "/mylibrary")
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="goonsesh-computer"`) {
+		t.Fatalf("page not marked: %d %s", page.Code, page.Body.String())
+	}
+	if body := get(t, web, "/static/js/bundle.js").Body.String(); body != "console.log(1)" {
+		t.Fatalf("file: %q", body)
+	}
+	source.mu.Lock()
+	source.files["/static/js/bundle.js"] = "console.log(2)"
+	source.files["/app.html"] = strings.Replace(buildOne, "Goonsesh", "Changed", 1)
+	source.mu.Unlock()
+	if body := get(t, web, "/static/js/bundle.js").Body.String(); body != "console.log(2)" {
+		t.Fatalf("a change in the dev server not shown: %q", body)
+	}
+	if body := get(t, web, "/").Body.String(); !strings.Contains(body, "Changed") {
+		t.Fatalf("page change not shown: %s", body)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "webapp")); len(entries) != 0 {
+		t.Fatalf("live mode kept files: %v", entries)
+	}
+}
+
+func TestOnlyADevServerOnThisComputerIsEverLive(t *testing.T) {
+	for source, want := range map[string]bool{
+		"http://localhost:3000": true, "http://127.0.0.1:3001": true, "http://[::1]:3000": true,
+		"https://goonsesh.com": false, "http://192.168.0.2:3000": false, "https://localhost:3000": false,
+	} {
+		if _, got := liveSource(source); got != want {
+			t.Errorf("%s: %v", source, got)
+		}
+	}
+}

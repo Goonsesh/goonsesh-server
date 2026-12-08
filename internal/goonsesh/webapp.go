@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"path"
 	"path/filepath"
@@ -63,6 +64,8 @@ type WebApp struct {
 	shell []byte // its app.html as fetched
 
 	refreshMu sync.Mutex
+
+	live *httputil.ReverseProxy // a dev server on this computer is the source: nothing kept (webapp_dev.go)
 }
 
 // NewWebApp keeps its files under dataDir.
@@ -74,12 +77,20 @@ func NewWebApp(agent *Agent, dataDir string) *WebApp {
 		apiPort: agent.opts.Port,
 		client:  &http.Client{Timeout: 2 * time.Minute},
 	}
+	if target, ok := liveSource(w.source); ok && agent.opts.WebAppLive {
+		w.live = newLiveProxy(target)
+		logger.Infof("[goonsesh] web app: live from %s, nothing kept", w.source)
+		return w
+	}
 	w.loadCurrent()
 	return w
 }
 
 // Run keeps the build current until ctx is done.
 func (w *WebApp) Run(ctx context.Context) {
+	if w.live != nil {
+		return
+	}
 	for ctx.Err() == nil {
 		if err := w.refresh(ctx); err != nil {
 			logger.Infof("[goonsesh] web app: %v", err)
@@ -219,6 +230,11 @@ func (w *WebApp) pruneBuilds(current string) {
 
 // ServeHTTP hands out the build: its files as they are, and app.html for every route of the app.
 func (w *WebApp) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if w.live != nil {
+		rw.Header().Set("X-Content-Type-Options", "nosniff")
+		w.serveLive(rw, r, path.Clean("/"+r.URL.Path))
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
