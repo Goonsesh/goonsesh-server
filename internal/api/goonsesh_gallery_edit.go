@@ -183,6 +183,60 @@ func goonseshMergeSceneAlbum(ctx context.Context, repo models.Repository, galler
 	return err
 }
 
+// goonseshShareWithAlbums puts a change of a scene's names on the albums under it too (a category
+// confirmed on a video belongs on its photos): performers and categories
+// added or taken off, never the member's like/save marks, and the studio. Call it before the scene's
+// own update: a studio taken off the scene comes off an album only where it was the same one.
+func goonseshShareWithAlbums(ctx context.Context, repo models.Repository, sceneID int, change models.ScenePartial) error {
+	studio := change.StudioID.Set
+	if change.PerformerIDs == nil && change.TagIDs == nil && !studio {
+		return nil
+	}
+	albums, err := repo.Gallery.FindBySceneID(ctx, sceneID)
+	if err != nil || len(albums) == 0 {
+		return err
+	}
+	var before *int
+	if studio && change.StudioID.Null {
+		scene, err := repo.Scene.Find(ctx, sceneID)
+		if err != nil || scene == nil {
+			return err
+		}
+		before = scene.StudioID
+	}
+	performers := change.PerformerIDs
+	var tags *models.UpdateIDs
+	if change.TagIDs != nil {
+		ids := []int{}
+		for _, id := range change.TagIDs.IDs {
+			if t, err := repo.Tag.Find(ctx, id); err == nil && t != nil && !isGoonseshMarkTag(t.Name) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			tags = &models.UpdateIDs{IDs: ids, Mode: change.TagIDs.Mode}
+		}
+	}
+	for _, g := range albums {
+		album := models.NewGalleryPartial()
+		album.PerformerIDs = performers
+		album.TagIDs = tags
+		switch {
+		case studio && !change.StudioID.Null:
+			album.StudioID = change.StudioID
+		case studio && before != nil && g.StudioID != nil && *g.StudioID == *before:
+			album.StudioID = models.NewOptionalIntPtr(nil)
+		}
+		if album.PerformerIDs == nil && album.TagIDs == nil && !album.StudioID.Set {
+			continue
+		}
+		if _, err := repo.Gallery.UpdatePartial(ctx, g.ID, album); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // goonseshLinkAlbum puts an album under a scene (merging what the two say) or takes it off.
 func goonseshLinkAlbum(ctx context.Context, repo models.Repository, galleryID, sceneID int, link bool) error {
 	if scene, err := repo.Scene.Find(ctx, sceneID); err != nil || scene == nil {

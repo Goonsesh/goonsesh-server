@@ -396,6 +396,10 @@ func goonseshSceneCredits(repo models.Repository) http.HandlerFunc {
 			default:
 				return errors.New("unknown type")
 			}
+			// Its albums share its names.
+			if err := goonseshShareWithAlbums(ctx, repo, scene.ID, partial); err != nil {
+				return err
+			}
 			_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
 			return err
 		})
