@@ -197,18 +197,19 @@
 
     <section class="screen" data-screen="settings" hidden>
       <div class="screen__body">
-        <h1>Settings</h1>
+        <h1 id="set-title">Settings</h1>
 
-        <h2>Account</h2>
-        <ul class="rows rows--pairs">
-          <li><span>Signed in as<small id="set-disconnect-note" hidden>This computer leaves your account. Its videos stay on it.</small></span><b id="set-account"></b>
-            <button type="button" class="pill" id="set-disconnect">Disconnect</button>
-          </li>
-          <li><span>This computer</span><b id="set-computer"></b></li>
+        <!-- Everything of this computer's Goonsesh Server is set here, in one place,
+             sorted into pages: the list first, each page one click away. -->
+        <ul class="rows set-menu" id="set-menu">
+          <li><button type="button" class="set-menu__item" data-page="library"><span>Library<small id="set-menu-library">Folders and scans</small></span><b aria-hidden="true">›</b></button></li>
+          <li id="set-menu-metadata-row"><button type="button" class="set-menu__item" data-page="metadata"><span>Tags and metadata<small>Share tags, metadata databases</small></span><b aria-hidden="true">›</b></button></li>
+          <li id="set-menu-screen-row" hidden><button type="button" class="set-menu__item" data-page="screen"><span>Screen<small id="set-menu-screen">Background and screensaver</small></span><b aria-hidden="true">›</b></button></li>
+          <li><button type="button" class="set-menu__item" data-page="computer"><span>This computer<small>Start at login, updates</small></span><b aria-hidden="true">›</b></button></li>
+          <li><button type="button" class="set-menu__item" data-page="account"><span>Account<small id="set-menu-account"></small></span><b aria-hidden="true">›</b></button></li>
         </ul>
 
-        <div id="set-library">
-          <h2>Library</h2>
+        <div class="set-page" data-page="library" hidden>
           <p class="text dim" id="set-library-of" hidden></p>
           <ul class="rows" id="set-folders"></ul>
           <div id="set-picker-slot"></div>
@@ -217,31 +218,63 @@
             <button type="button" class="pill" id="set-use-other" hidden></button>
           </div>
           <p class="text dim" id="set-use-other-note" hidden></p>
+          <ul class="rows">
+            <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
+            <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
+            <li class="rows__slot" id="set-storage-slot" hidden></li>
+          </ul>
         </div>
 
-        <h2>This computer</h2>
-        <ul class="rows">
-          <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
-          <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
-          <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
-          <li class="rows__slot" id="set-storage-slot" hidden></li>
-          <li id="set-hashes-row"><span>Share tags with the community<small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Share tags with the community"></li>
-        </ul>
-
-        <div id="set-screen" hidden>
-          <h2>Screen</h2>
+        <div class="set-page" data-page="metadata" hidden>
+          <ul class="rows share-step">
+            <li id="set-hashes-row"><span>Share tags with the community <button type="button" class="info" id="set-hashes-info" aria-expanded="false" aria-controls="set-hashes-more" aria-label="What this means">i</button><small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Share tags with the community"></li>
+            <li class="rows__slot" id="set-hashes-more" hidden><small>Your videos get titles, performers and tags from everyone else's, and yours help tag clips on goonsesh. Only fingerprints are sent, never a video. Off: goonsesh forgets what this computer sent.</small></li>
+          </ul>
+          <h2>Metadata databases</h2>
+          <p class="text dim">Titles, performers, studios and tags for videos that only have a file name. Use your own key; it stays on this computer.</p>
+          <ul class="rows" id="md-sources"></ul>
+          <div class="row-actions" id="md-offers"></div>
+          <form class="md-form" id="md-form" hidden novalidate>
+            <label class="field" id="md-endpoint-field"><span>Address</span><input type="text" id="md-endpoint" placeholder="https://…/graphql" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span id="md-key-label">Your key</span><input type="password" id="md-key" autocomplete="off" spellcheck="false"></label>
+            <p class="text dim" id="md-site" hidden></p>
+            <div class="row-actions">
+              <button type="submit" class="pill pill--primary" id="md-add">Add</button>
+              <button type="button" class="pill" id="md-cancel">Cancel</button>
+            </div>
+          </form>
+          <p class="text dim" id="md-note" hidden></p>
           <ul class="rows">
+            <li><span>Look new videos up by themselves<small>After each scan.</small></span><input type="checkbox" class="switch" id="md-automatic" aria-label="Look new videos up by themselves"></li>
+            <li><span>Take names from file names<small>A title, performer or studio a file name spells out.</small></span><input type="checkbox" class="switch" id="md-filenames" aria-label="Take names from file names"></li>
+            <li><span>Look every video up again<small id="md-summary"></small></span><button type="button" class="pill" id="md-lookup">Look up</button></li>
+          </ul>
+        </div>
+
+        <div class="set-page" data-page="screen" hidden>
+          <ul class="rows" id="set-screen">
             <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="pill" id="scr-open">Choose on goonsesh</button></li>
           </ul>
         </div>
 
-        <h2>Version</h2>
-        <ul class="rows">
-          <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
-            <button type="button" class="pill" id="set-check">Check</button>
-            <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>
-          </li>
-        </ul>
+        <div class="set-page" data-page="computer" hidden>
+          <ul class="rows">
+            <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
+            <li><span>Name<small>As goonsesh shows it</small></span><b id="set-computer"></b></li>
+            <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
+              <button type="button" class="pill" id="set-check">Check</button>
+              <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>
+            </li>
+          </ul>
+        </div>
+
+        <div class="set-page" data-page="account" hidden>
+          <ul class="rows rows--pairs">
+            <li><span>Signed in as<small id="set-disconnect-note" hidden>This computer leaves your account. Its videos stay on it.</small></span><b id="set-account"></b>
+              <button type="button" class="pill" id="set-disconnect">Disconnect</button>
+            </li>
+          </ul>
+        </div>
         <p class="error" id="set-error" hidden></p>
       </div>
     </section>

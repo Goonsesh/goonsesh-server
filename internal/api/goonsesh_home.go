@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -40,7 +41,11 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"fingerprintsWanted": agent.SharesFingerprints(),
 		"fingerprintsPaused": goonseshFingerprints.isPaused(),
 		"fingerprints":       goonseshFingerprints.counts(scenes),
-		"canSelfUpdate":      goonsesh.CanSelfUpdate(),
+		// "Share tags with the community", switched in this app (sharetags.go): the member's choice,
+		// else what goonsesh holds; and whether it is open to the member at all.
+		"shareTags":        goonseshShareTagsOn(agent),
+		"shareTagsOffered": agent.FingerprintsOffered(),
+		"canSelfUpdate":    goonsesh.CanSelfUpdate(),
 		// Set up to use another computer's library: that computer's name (goonsesh_screen.go).
 		"libraryOf": goonseshScreenLibraryOf(),
 	}
@@ -88,6 +93,7 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoScan           *bool `json:"autoScan"`
 		FingerprintsPaused *bool `json:"fingerprintsPaused"`
+		ShareTags          *bool `json:"shareTags"`
 		StartAtLogin       *bool `json:"startAtLogin"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
@@ -108,6 +114,24 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 		if err := goonseshFingerprints.setPaused(*in.FingerprintsPaused); err != nil {
 			fail(err)
 			return
+		}
+	}
+	if in.ShareTags != nil {
+		agent := goonsesh.Current()
+		if agent == nil {
+			fail(errors.New("not running"))
+			return
+		}
+		if err := agent.SetShareTags(*in.ShareTags); err != nil {
+			fail(err)
+			return
+		}
+		// On again: whatever was held back on this computer goes too.
+		if *in.ShareTags {
+			if err := goonseshFingerprints.setPaused(false); err != nil {
+				fail(err)
+				return
+			}
 		}
 	}
 	if in.StartAtLogin != nil {
@@ -232,4 +256,13 @@ func goonseshHomeUseLibraryOf(agent *goonsesh.Agent) http.HandlerFunc {
 		logger.Infof("[goonsesh] this computer now uses the library of %s", peer.Name)
 		writeGoonseshJSON(w, http.StatusOK, map[string]any{"libraryOf": peer.Name})
 	}
+}
+
+// goonseshShareTagsOn: the switch's position. The member's choice in this app; before one, what
+// goonsesh asks for.
+func goonseshShareTagsOn(agent *goonsesh.Agent) bool {
+	if on, chosen := agent.ShareTagsChoice(); chosen {
+		return on
+	}
+	return agent.SharesFingerprints()
 }

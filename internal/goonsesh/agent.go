@@ -336,6 +336,7 @@ type Agent struct {
 
 	tunnel        *tunnelInfo // from the latest heartbeat; nil = no remote access
 	fingerprints  bool        // from the latest heartbeat: hash the videos for goonsesh (fingerprint.go)
+	fpOffered     bool        // recognising videos is open to the member (the app shows its switch)
 	fpSampling    string      // …and which frames of them it asks for ("keyframes"; "" before it knew the word)
 	tunnelSession *yamux.Session
 	tunnelUp      bool
@@ -582,6 +583,7 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		Status       string      `json:"status"`
 		Tunnel       *tunnelInfo `json:"tunnel"`
 		Fingerprints bool        `json:"fingerprints"`
+		Offered      *bool       `json:"fingerprintsOffered"`
 		Sampling     string      `json:"fingerprintSampling"`
 		Peers        []Peer      `json:"peers"`
 		Screen       bool        `json:"screen"`
@@ -592,6 +594,9 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// Whether this computer keeps its own library, and whether it wants the member's others (peers.go).
 	heartbeatLibraryFields(beat)
+	if on, chosen := a.ShareTagsChoice(); chosen {
+		beat["shareTags"] = on
+	}
 	err = a.call(ctx, "home_server_heartbeat", beat, &result)
 	if errors.Is(err, errOffline) && ctx.Err() == nil {
 		// Once more, at once: the connection kept from a minute ago is often one goonsesh's edge has
@@ -618,6 +623,8 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.lastBeat, a.lastErr, a.errKind = time.Now(), "", ""
 	a.fingerprints = result.Fingerprints
+	// A goonsesh from before the app's switch does not say: offered wherever it asks for them.
+	a.fpOffered = result.Fingerprints || result.Offered != nil && *result.Offered
 	a.fpSampling = result.Sampling
 	a.mu.Unlock()
 	return nil
@@ -626,6 +633,10 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 // SharesFingerprints: goonsesh wants this server's footage fingerprints — paired, the member's switch
 // on (goonsesh.com's computer page), as of the latest heartbeat.
 func (a *Agent) SharesFingerprints() bool {
+	// Off in this app holds here at once, also against a goonsesh that has not taken it in yet.
+	if on, chosen := a.ShareTagsChoice(); chosen && !on {
+		return false
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.state != nil && a.fingerprints

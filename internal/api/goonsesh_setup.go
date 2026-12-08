@@ -70,6 +70,15 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders", goonseshAddFolder)
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/delete", goonseshRemoveFolder)
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/library", goonseshHomeUseLibraryOf(agent))
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/settings", goonseshFolderSettings)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/scan", goonseshScanNow)
+		// The window's "Metadata" (the computer's settings are in its app, no longer on
+		// goonsesh.com's computer page): the same handlers as /goonsesh/api/metadata.
+		r.With(goonseshAppOnly).Get(goonseshSetupPath+"/metadata", goonseshMetadataHandler(s.manager.Repository))
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/sources", goonseshMetadataAddSource)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/sources/delete", goonseshMetadataRemoveSource)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/settings", goonseshMetadataSettings)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/lookup", goonseshLookupNow)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
 		// Where the files are, chosen at setup and moved later (goonsesh_storage.go).
@@ -554,9 +563,9 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 				logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
 			}
 		}
-		if in.ShareTags != nil && !*in.ShareTags && in.Mode != "other" {
-			if err := goonseshFingerprints.setPaused(true); err != nil {
-				logger.Warnf("[goonsesh] could not keep 'share tags' off: %v", err)
+		if in.ShareTags != nil && in.Mode != "other" {
+			if err := agent.SetShareTags(*in.ShareTags); err != nil {
+				logger.Warnf("[goonsesh] could not keep 'share tags': %v", err)
 			}
 		}
 		logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))

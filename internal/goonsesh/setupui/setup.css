@@ -382,3 +382,18 @@ h2 {
   flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
   background: none; color: inherit; font: inherit; font-size: 0.8rem;
 }
+
+/* The settings: a list of pages, each a row that opens. */
+.set-menu li { padding: 0; }
+.set-menu__item {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 0;
+  border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.set-menu__item span { flex: 1; min-width: 0; font-weight: 600; }
+.set-menu__item small { font-weight: 400; }
+.set-menu__item b { color: var(--faint); font-size: 1.2rem; font-weight: 400; }
+.set-menu__item:hover b { color: var(--accent); }
+.set-page h2:first-child { margin-top: 0; }
+.folder-photos { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 0.8rem; color: var(--dim); cursor: pointer; }
+.md-form { margin: 6px 0 12px; }
+.md-form .row-actions { margin-top: 4px; }
