@@ -23,6 +23,29 @@ type goonseshGalleryImage struct {
 	Title  string `json:"title,omitempty"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+	// A clip: a short video Stash keeps among a gallery's pictures (an "image clip", with
+	// create_image_clip_from_videos on a folder that leaves videos out). It plays from the image's
+	// own file route; its thumbnail is a still of it. Seconds long and its container ("mp4").
+	Clip     bool    `json:"clip,omitempty"`
+	Duration float64 `json:"duration,omitempty"`
+	Format   string  `json:"format,omitempty"`
+}
+
+// goonseshGalleryItem is one picture of a gallery as the pages see it: a photo, or a clip.
+func goonseshGalleryItem(img *models.Image) goonseshGalleryImage {
+	item := goonseshGalleryImage{ID: img.ID, Title: img.Title}
+	switch f := img.Files.Primary().(type) {
+	case *models.ImageFile:
+		if f != nil {
+			item.Width, item.Height = f.Width, f.Height
+		}
+	case *models.VideoFile:
+		if f != nil {
+			item.Width, item.Height, item.Clip, item.Format = f.Width, f.Height, true, f.Format
+			item.Duration = goonseshFinite(f.Duration)
+		}
+	}
+	return item
 }
 
 type goonseshGallery struct {
@@ -33,6 +56,7 @@ type goonseshGallery struct {
 	Studio     *goonseshRef           `json:"studio,omitempty"`
 	Cast       []goonseshRef          `json:"cast"`
 	ImageCount int                    `json:"imageCount"`
+	ClipCount  int                    `json:"clipCount,omitempty"` // of ImageCount, how many are clips
 	Images     []goonseshGalleryImage `json:"images"`
 	Page       int                    `json:"page,omitempty"`
 	PerPage    int                    `json:"perPage,omitempty"`
@@ -76,15 +100,31 @@ func goonseshGalleryImages(ctx context.Context, repo models.Repository, galleryI
 	}
 	out := []goonseshGalleryImage{}
 	for _, img := range images {
-		item := goonseshGalleryImage{ID: img.ID, Title: img.Title}
-		if err := img.LoadPrimaryFile(ctx, repo.File); err == nil {
-			if f, ok := img.Files.Primary().(*models.ImageFile); ok && f != nil {
-				item.Width, item.Height = f.Width, f.Height
-			}
+		if err := img.LoadPrimaryFile(ctx, repo.File); err != nil {
+			out = append(out, goonseshGalleryImage{ID: img.ID, Title: img.Title})
+			continue
 		}
-		out = append(out, item)
+		out = append(out, goonseshGalleryItem(img))
 	}
 	return out, result.Count, nil
+}
+
+// goonseshGalleryClipCount is how many of a gallery's pictures are clips (a video as primary file).
+func goonseshGalleryClipCount(ctx context.Context, repo models.Repository, galleryID int) int {
+	zero := 0
+	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
+		QueryOptions: models.QueryOptions{FindFilter: &models.FindFilterType{PerPage: &zero}, Count: true},
+		ImageFilter: &models.ImageFilterType{
+			Galleries: &models.MultiCriterionInput{Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes},
+			FilesFilter: &models.FileFilterType{VideoFileFilter: &models.VideoFileFilterInput{
+				Format: &models.StringCriterionInput{Modifier: models.CriterionModifierNotNull},
+			}},
+		},
+	})
+	if err != nil {
+		return 0
+	}
+	return result.Count
 }
 
 // goonseshGalleryTitle is what an album is called: its own title when it has one, otherwise the
@@ -135,6 +175,7 @@ type goonseshAlbum struct {
 	Date       string       `json:"date,omitempty"`
 	Studio     *goonseshRef `json:"studio,omitempty"`
 	ImageCount int          `json:"imageCount"`
+	ClipCount  int          `json:"clipCount,omitempty"`  // of ImageCount, how many are clips
 	CoverImage int          `json:"coverImage,omitempty"` // the first picture, for the card
 	// Up to goonseshAlbumPreviewSize pictures from across the album, the cover first: the card's
 	// slideshow.
@@ -252,6 +293,7 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 				}
 				if preview, n := goonseshAlbumPreview(ctx, repo, g.ID); len(preview) > 0 {
 					album.ImageCount, album.CoverImage, album.PreviewImages = n, preview[0], preview
+					album.ClipCount = goonseshGalleryClipCount(ctx, repo, g.ID)
 				}
 				out = append(out, album)
 			}

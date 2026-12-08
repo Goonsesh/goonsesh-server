@@ -39,11 +39,12 @@ const (
 
 // goonseshCoverChoices are the photos of a set (in its order) a cover may be taken from: the landscape
 // ones of its last third. When the last third has none: the last third of the landscape ones it has.
+// Never a clip: its still is no photo of the owner's.
 func goonseshCoverChoices(photos []goonseshGalleryImage) []int {
 	var landscape, lastThird []int
 	start := len(photos) * 2 / 3
 	for i, photo := range photos {
-		if photo.Width <= photo.Height || photo.Width < goonseshCoverMinWidth {
+		if photo.Clip || photo.Width <= photo.Height || photo.Width < goonseshCoverMinWidth {
 			continue
 		}
 		landscape = append(landscape, photo.ID)

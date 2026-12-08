@@ -75,6 +75,9 @@ func goonseshGalleryMetaFor(ctx context.Context, repo models.Repository, g *mode
 	if _, n, err := goonseshGalleryImages(ctx, repo, g.ID, 1, 1); err == nil {
 		out.ImageCount = n
 	}
+	if out.ImageCount > 0 {
+		out.ClipCount = goonseshGalleryClipCount(ctx, repo, g.ID)
+	}
 	return out
 }
 
