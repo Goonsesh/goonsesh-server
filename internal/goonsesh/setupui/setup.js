@@ -321,6 +321,46 @@
     ffmpeg: "Goonsesh Server is getting ffmpeg, the program that reads your videos. Scanning and playing work once it is there.",
   };
 
+  // Files that need a look: a folder whose files can't be found (moved, a drive only partly there),
+  // and videos that can't be read. Said on the home screen with what to do.
+  function renderLooks(home) {
+    const box = $("home-looks");
+    const rows = [];
+    (home.held || []).forEach((folder) => {
+      const row = document.createElement("div");
+      row.className = "notice notice--row";
+      const say = document.createElement("span");
+      say.textContent = `${folder.missing.toLocaleString()} of ${folder.total.toLocaleString()} files in “${folder.name}” can't be found. If the folder moved or a drive is not plugged in, they come back with the next scan.`;
+      const what = `clean:${folder.path}`;
+      const asking = confirming === what;
+      const gone = document.createElement("button");
+      gone.type = "button";
+      gone.className = asking ? "pill pill--danger" : "pill";
+      gone.textContent = asking ? "Remove them?" : "They're gone";
+      gone.addEventListener("click", () => confirmOnce(what, async () => {
+        try {
+          await api("libfolders/clean", { path: folder.path });
+        } catch (error) {
+          say.textContent = error.message;
+        }
+        refresh();
+      }));
+      row.append(say, gone);
+      rows.push(row);
+    });
+    const unreadable = home.unreadable || [];
+    if (unreadable.length) {
+      const row = document.createElement("p");
+      row.className = "notice";
+      const names = unreadable.slice(0, 3).map((video) => video.name).join(", ");
+      const more = unreadable.length > 3 ? ` and ${(unreadable.length - 3).toLocaleString()} more` : "";
+      row.textContent = `${unreadable.length === 1 ? "One video can't be read" : `${unreadable.length.toLocaleString()} videos can't be read`}: ${names}${more}. Usually a download that stopped halfway: download it again or delete it.`;
+      rows.push(row);
+    }
+    box.replaceChildren(...rows);
+    box.hidden = !rows.length;
+  }
+
   function renderHome() {
     const home = state.home || {};
     const offline = !!state.agentError;
@@ -343,6 +383,8 @@
       $("home-install").hidden = !!installing;
       $("home-install").textContent = home.canSelfUpdate ? "Install" : "How to update";
     }
+
+    renderLooks(home);
 
     // Set up to use another computer's library: nothing to count or scan here.
     const libraryOf = home.libraryOf || "";

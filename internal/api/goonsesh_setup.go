@@ -72,6 +72,8 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/library", goonseshHomeUseLibraryOf(agent))
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/settings", goonseshFolderSettings)
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/scan", goonseshScanNow)
+		// "They're gone": forget a folder's missing files (home screen).
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/clean", goonseshCleanNow)
 		// The window's "Metadata" (the computer's settings are in its app, no longer on
 		// goonsesh.com's computer page): the same handlers as /goonsesh/api/metadata.
 		r.With(goonseshAppOnly).Get(goonseshSetupPath+"/metadata", goonseshMetadataHandler(s.manager.Repository))

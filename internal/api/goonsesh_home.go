@@ -25,6 +25,7 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 	board.mu.Lock()
 	last, next, every, auto, covers := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers
 	stoppedAt, running := board.stoppedAt, board.running
+	held := append([]goonseshHeldFolder{}, board.held...)
 	board.mu.Unlock()
 	out := map[string]any{
 		"folders":          len(config.GetInstance().GetStashPaths().Paths()),
@@ -37,6 +38,10 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
 		"problems":  goonseshProblems(mgr),
+		// What needs the member's look (it was on goonsesh.com's computer page until 2026-12-08):
+		// folders with files that can't be found, and videos ffmpeg could not read.
+		"held":       held,
+		"unreadable": goonseshUnreadables.list(),
 		// Hashing for goonsesh: what goonsesh asks for (the switch on goonsesh.com's computer page),
 		// whether this computer holds it back, and how far it is.
 		"fingerprintsWanted": agent.SharesFingerprints(),
