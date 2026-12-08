@@ -237,6 +237,105 @@ func goonseshShareWithAlbums(ctx context.Context, repo models.Repository, sceneI
 	return nil
 }
 
+// goonseshVideoNamesOntoAlbums gives the albums under a video the video's names they lack:
+// performers, categories (never the member's marks) and, where an album has none, the studio. It
+// only adds. Used where names reach a video without the tag panel: a result taken in Look up, the
+// automatic lookups, and once for the albums that were already there (goonseshAlbumNamesCatchUp).
+func goonseshVideoNamesOntoAlbums(ctx context.Context, repo models.Repository, sceneID int) (int, error) {
+	albums, err := repo.Gallery.FindBySceneID(ctx, sceneID)
+	if err != nil || len(albums) == 0 {
+		return 0, err
+	}
+	scene, err := repo.Scene.Find(ctx, sceneID)
+	if err != nil || scene == nil {
+		return 0, err
+	}
+	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err != nil {
+		return 0, err
+	}
+	if err := scene.LoadTagIDs(ctx, repo.Scene); err != nil {
+		return 0, err
+	}
+	tags := []int{}
+	for _, id := range scene.TagIDs.List() {
+		if t, err := repo.Tag.Find(ctx, id); err == nil && t != nil && !isGoonseshMarkTag(t.Name) {
+			tags = append(tags, id)
+		}
+	}
+	lacking := func(from, have []int) []int {
+		had := map[int]bool{}
+		for _, id := range have {
+			had[id] = true
+		}
+		out := []int{}
+		for _, id := range from {
+			if !had[id] {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	changed := 0
+	for _, g := range albums {
+		if err := g.LoadPerformerIDs(ctx, repo.Gallery); err != nil {
+			return changed, err
+		}
+		if err := g.LoadTagIDs(ctx, repo.Gallery); err != nil {
+			return changed, err
+		}
+		album := models.NewGalleryPartial()
+		if ids := lacking(scene.PerformerIDs.List(), g.PerformerIDs.List()); len(ids) > 0 {
+			album.PerformerIDs = &models.UpdateIDs{IDs: ids, Mode: models.RelationshipUpdateModeAdd}
+		}
+		if ids := lacking(tags, g.TagIDs.List()); len(ids) > 0 {
+			album.TagIDs = &models.UpdateIDs{IDs: ids, Mode: models.RelationshipUpdateModeAdd}
+		}
+		if g.StudioID == nil && scene.StudioID != nil {
+			album.StudioID = models.NewOptionalInt(*scene.StudioID)
+		}
+		if album.PerformerIDs == nil && album.TagIDs == nil && !album.StudioID.Set {
+			continue
+		}
+		if _, err := repo.Gallery.UpdatePartial(ctx, g.ID, album); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// goonseshAlbumNamesCatchUp gives every album under a video its video's names, once:
+// albums put under a video before names reached them that way (a lookup after the
+// photo set was matched) had none.
+func goonseshAlbumNamesCatchUp(ctx context.Context, repo models.Repository) (int, error) {
+	changed := 0
+	err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
+		galleries, err := repo.Gallery.All(ctx)
+		if err != nil {
+			return err
+		}
+		seen := map[int]bool{}
+		for _, g := range galleries {
+			if err := g.LoadSceneIDs(ctx, repo.Gallery); err != nil {
+				return err
+			}
+			for _, sceneID := range g.SceneIDs.List() {
+				if seen[sceneID] {
+					continue
+				}
+				seen[sceneID] = true
+				n, err := goonseshVideoNamesOntoAlbums(ctx, repo, sceneID)
+				if err != nil {
+					return err
+				}
+				changed += n
+			}
+		}
+		return nil
+	})
+	return changed, err
+}
+
 // goonseshLinkAlbum puts an album under a scene (merging what the two say) or takes it off.
 func goonseshLinkAlbum(ctx context.Context, repo models.Repository, galleryID, sceneID int, link bool) error {
 	if scene, err := repo.Scene.Find(ctx, sceneID); err != nil || scene == nil {

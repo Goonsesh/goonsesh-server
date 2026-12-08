@@ -84,8 +84,10 @@ type goonseshTaskBoard struct {
 	// Covers from photo sets (goonsesh_covers.go), the member's switch: off, a
 	// video keeps the cover it has.
 	autoCovers bool
-	settings   string // where the switches are kept
-	pushing    map[int]bool
+	// The albums under a video got its names once (goonseshAlbumNamesCatchUp), kept with the switches.
+	albumNamesShared bool
+	settings         string // where the switches are kept
+	pushing          map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -107,8 +109,9 @@ var goonseshBoard = &goonseshTaskBoard{
 const goonseshSettingsFile = "goonsesh-settings.json"
 
 type goonseshSettings struct {
-	AutoScan   *bool `json:"autoScan,omitempty"`
-	AutoCovers *bool `json:"autoCovers,omitempty"`
+	AutoScan         *bool `json:"autoScan,omitempty"`
+	AutoCovers       *bool `json:"autoCovers,omitempty"`
+	AlbumNamesShared bool  `json:"albumNamesShared,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -126,6 +129,7 @@ func loadGoonseshSettings(dir string) {
 		if saved.AutoCovers != nil {
 			b.autoCovers = *saved.AutoCovers
 		}
+		b.albumNamesShared = saved.AlbumNamesShared
 	}
 }
 
@@ -135,7 +139,7 @@ func (b *goonseshTaskBoard) saveSettings() error {
 		return nil
 	}
 	scan, covers := b.autoScan, b.autoCovers
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers})
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared})
 	if err != nil {
 		return err
 	}
@@ -143,6 +147,22 @@ func (b *goonseshTaskBoard) saveSettings() error {
 		return err
 	}
 	return os.Rename(b.settings+".tmp", b.settings)
+}
+
+// albumNamesDone: the one-time catch-up of the albums' names ran.
+func (b *goonseshTaskBoard) albumNamesDone() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.albumNamesShared
+}
+
+func (b *goonseshTaskBoard) setAlbumNamesDone() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.albumNamesShared = true
+	if err := b.saveSettings(); err != nil {
+		logger.Warnf("goonsesh: keeping the settings: %v", err)
+	}
 }
 
 // coversFromPhotos: a video with a photo set gets its cover from it.
@@ -461,6 +481,19 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 	// What the metadata files left open: the member's metadata databases, then the names in the
 	// file names (goonsesh_metadata.go). After generate, which makes the fingerprints they are asked by.
 	goonseshLookupStep(ctx, b, mgr, false, false)
+	// Once: the albums already under a video get its names (after the lookups, which bring names).
+	if !b.albumNamesDone() {
+		b.runOwnStep("albums", "Giving photo sets their videos' names", func(func(float64)) bool {
+			n, err := goonseshAlbumNamesCatchUp(ctx, mgr.Repository)
+			if err != nil {
+				logger.Warnf("goonsesh: video names onto albums: %v", err)
+				return false
+			}
+			logger.Infof("goonsesh: %d albums got their video's names", n)
+			b.setAlbumNamesDone()
+			return true
+		})
+	}
 	// Covers from the videos' photo sets, once the scan's own covers are there to tell them from.
 	if !b.coversFromPhotos() {
 		// Switched off by the member: no video gets a cover from its photos.
