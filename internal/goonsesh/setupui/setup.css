@@ -156,6 +156,15 @@ h1 {
 .rows li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rows li small { display: block; color: var(--dim); font-size: 0.8rem; }
 .rows li.rows__slot { display: block; padding: 0 0 14px; }
+/* The "i" beside a setting: its explanation unfolds under it. */
+.info {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; margin-left: 6px; padding: 0;
+  border: 1px solid var(--line); border-radius: 50%; background: none;
+  color: var(--dim); font: italic 600 0.72rem/1 Georgia, serif; vertical-align: 1px; cursor: pointer;
+}
+.info[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+.rows li.rows__slot > small { display: block; color: var(--dim); font-size: 0.8rem; line-height: 1.45; }
 .rows li.rows__slot .picker { margin-top: 4px; }
 
 .picker { margin: 14px 0 0; }
@@ -356,3 +365,6 @@ h2 {
 .pill--danger { border-color: rgba(214, 53, 82, 0.4); color: var(--danger); }
 .pill--danger:hover { border-color: var(--danger); background: rgba(214, 53, 82, 0.08); }
 #set-picker-slot .picker { margin-top: 12px; }
+
+/* The share switch right under "Library files": one list to the eye. */
+.storage-step:not([hidden]) + .share-step li:first-child { border-top: none; }

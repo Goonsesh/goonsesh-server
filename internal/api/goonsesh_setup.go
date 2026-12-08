@@ -512,6 +512,10 @@ type setupFinishInput struct {
 	// Where the library's database, previews and pictures go (goonsesh_storage.go): a folder the
 	// member chose, a "Goonsesh Server" folder is made in it. Left out: the data folder.
 	Storage string `json:"storage"`
+	// "Share tags with the community", this computer's own choice (asked here, not
+	// on goonsesh.com's connect page). False holds this computer's hashing back from the start
+	// (goonsesh_home.go, the settings' switch of the same name). Left out: on.
+	ShareTags *bool `json:"shareTags"`
 }
 
 var setupRunning sync.Mutex
@@ -571,6 +575,11 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 			source := in.LibraryOf
 			if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
 				logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
+			}
+		}
+		if in.ShareTags != nil && !*in.ShareTags && in.Mode != "other" {
+			if err := goonseshFingerprints.setPaused(true); err != nil {
+				logger.Warnf("[goonsesh] could not keep 'share tags' off: %v", err)
 			}
 		}
 		logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))
