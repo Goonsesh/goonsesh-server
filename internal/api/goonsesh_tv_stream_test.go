@@ -637,3 +637,81 @@ func TestTheTvPageChangesTheChannel(t *testing.T) {
 		t.Fatalf("the page's remote: %d, channel %q", code, b.tvStreamChannelID())
 	}
 }
+
+// A device is named by what its player says it is.
+func TestTheTvNamesWhoWatches(t *testing.T) {
+	for agent, want := range map[string]string{
+		"Mozilla/5.0 (Linux; Android 12.0; Build/STTL.240206.002) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 CrKey/1.56.500000 DeviceType/AndroidTV": "Chromecast",
+		"AppleCoreMedia/1.0.0.21J354 (Apple TV; U; CPU OS 17_0 like Mac OS X; en_us)":                                                                                           "Apple TV",
+		"Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36":                                                    "Samsung TV",
+		"Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.88 Safari/537.36 WebAppManager":                                             "LG TV",
+		"Mozilla/5.0 (Linux; Android 9; AFTMM Build/PS7633) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36":                                           "Fire TV",
+		"VLC/3.0.20 LibVLC/3.0.20":                       "VLC",
+		"Kodi/21.0 (Linux; Android 11.0) Android/11.0.0": "Kodi",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36":                          "Chrome on Mac",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15":                          "Safari on Mac",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1":        "iPhone",
+		"Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0 Mobile Safari/537.36": "Chrome on Android",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0":                                                               "Firefox on Windows",
+		"": "A device",
+	} {
+		if got, _ := goonseshTvDeviceName(agent); got != want {
+			t.Errorf("%q: %q, want %q", agent, got, want)
+		}
+	}
+}
+
+// Who is watching: one per address, gone once it stops asking, each with the piece it asked for last.
+func TestTheTvKnowsWhoIsWatching(t *testing.T) {
+	audience := &goonseshTvAudience{viewers: map[string]*goonseshTvViewer{}}
+	ask := func(ip, agent string, seg int, at time.Time) {
+		r := httptest.NewRequest(http.MethodGet, "/tv/seg1.ts", nil)
+		r.Header.Set("User-Agent", agent)
+		r = r.WithContext(context.WithValue(r.Context(), IPCtxKey, net.ParseIP(ip)))
+		audience.saw(r, seg, at)
+	}
+	start := time.Now()
+	tv := "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 TV Safari/537.36"
+	ask("192.168.0.50", "Mozilla/5.0 (Linux) AppleWebKit/537.36", -1, start)
+	ask("192.168.0.50", tv, 3, start.Add(2*time.Second))
+	ask("192.168.0.50", "AppleWebKit/537.36", 4, start.Add(4*time.Second)) // the surer name stays
+	ask("127.0.0.1", "VLC/3.0.20 LibVLC/3.0.20", 9, start.Add(5*time.Second))
+	onAir := []goonseshTvOnAir{{Seg: 0, Title: "A"}, {Seg: 4, Title: "B"}, {Seg: 8, Title: "C"}}
+
+	got := audience.watching(start.Add(6*time.Second), onAir)
+	if len(got) != 2 {
+		t.Fatalf("watching: %+v", got)
+	}
+	tvRow, here := got[0], got[1]
+	if tvRow.Name != "Samsung TV" || tvRow.Where != "192.168.0.50" || tvRow.Here || tvRow.Since != start.UnixMilli() ||
+		tvRow.OnAir == nil || tvRow.OnAir.Title != "B" {
+		t.Fatalf("the TV: %+v %+v", tvRow, tvRow.OnAir)
+	}
+	if here.Name != "VLC" || !here.Here || here.OnAir == nil || here.OnAir.Title != "C" {
+		t.Fatalf("this computer: %+v", here)
+	}
+	if raw, _ := json.Marshal(tvRow); !strings.Contains(string(raw), `"address":"192.168.0.50"`) || strings.Contains(string(raw), "seen") {
+		t.Fatalf("json: %s", raw)
+	}
+
+	// The TV stops asking: gone after a while, and back as new.
+	got = audience.watching(start.Add(24500*time.Millisecond), onAir)
+	if len(got) != 1 || got[0].Name != "VLC" {
+		t.Fatalf("after the TV stopped: %+v", got)
+	}
+	ask("192.168.0.50", tv, 20, start.Add(40*time.Second))
+	got = audience.watching(start.Add(41*time.Second), onAir)
+	if len(got) != 1 || got[0].Since != start.Add(40*time.Second).UnixMilli() || got[0].OnAir.Title != "C" {
+		t.Fatalf("the TV again: %+v", got)
+	}
+}
+
+// Chrome and a Cast player ask before they read the stream from another origin.
+func TestTheTvStreamAnswersAPlayerThatAsksFirst(t *testing.T) {
+	rec := httptest.NewRecorder()
+	goonseshTvStreamPreflight(rec, httptest.NewRequest(http.MethodOptions, "/tv.m3u8", nil))
+	h := rec.Header()
+	if rec.Code != http.StatusNoContent || h.Get("Access-Control-Allow-Origin") != "*" || h.Get("Access-Control-Allow-Private-Network") != "true" {
+		t.Fatalf("preflight: %d %v", rec.Code, h)
+	}
+}

@@ -205,6 +205,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Post(goonseshPrefix+"/api/tv/channels", goonseshTvSaveChannel(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels/{channelId}/delete", goonseshTvDeleteChannel(repo))
 			// The remote control of the stream on the home network (goonsesh_tv_stream.go).
+			r.Get(goonseshPrefix+"/api/tv/stream", goonseshTvStreamStatus)
 			r.Post(goonseshPrefix+"/api/tv/stream", goonseshTvPickChannel)
 		})
 		r.Get(goonseshPrefix+"/api/entity/{entityType}/{entityId}", goonseshEntityHandler(repo))

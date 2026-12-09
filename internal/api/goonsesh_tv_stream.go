@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,6 +87,7 @@ var (
 	goonseshTvSegmentName   = regexp.MustCompile(`^seg[0-9]{1,9}\.ts$`)
 	goonseshTvSegmentNumber = regexp.MustCompile(`seg([0-9]{1,9})\.ts`)
 	goonseshTvHostName      = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]{1,200}$`)
+	goonseshTvFireTv        = regexp.MustCompile(`\bAFT[A-Z0-9]{1,8}\b`) // Amazon's Fire TV models: AFTMM, AFTKA, …
 )
 
 // A stream nobody asked for more of this long stops.
@@ -122,6 +125,8 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 		r.Use(goonseshLocalOnly, goonseshTvStreamOnly)
 		r.Get(goonseshTvStreamPath0, goonseshTvStreamPage(repo))
 		r.Get(goonseshTvStreamPath0+".m3u8", goonseshTvStreamPlaylist(repo))
+		r.Options(goonseshTvStreamPath0+".m3u8", goonseshTvStreamPreflight)
+		r.Options(goonseshTvStreamPath0+"/{segment}", goonseshTvStreamPreflight)
 		r.Get(goonseshTvStreamPath0+"/hls.js", goonseshTvStreamScript)
 		r.Get(goonseshTvStreamPath0+"/logo.png", goonseshTvStreamLogo)
 		r.Get(goonseshTvStreamPath0+"/now", goonseshTvStreamNow)
@@ -173,13 +178,34 @@ func goonseshTvChannelNumber(channels []goonseshTvChannel, id string) int {
 	return 1
 }
 
-// goonseshTvStreamState is the stream as goonsesh.com and this app's window show it.
+// goonseshTvStreamState is the stream as goonsesh.com and this app's window show it: on or off, its
+// address, the house's channel, and the devices watching it now, each with what it gets.
 func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) map[string]any {
-	return map[string]any{
-		"on":      goonseshBoard.tvStreamEnabled(),
-		"url":     goonseshTvStreamURL(agent),
-		"channel": goonseshTvStreamChannel(channels).ID,
+	var onAir []goonseshTvOnAir
+	goonseshTvHouse.mu.Lock()
+	live := goonseshTvHouse.live
+	goonseshTvHouse.mu.Unlock()
+	if live != nil {
+		onAir = live.onAirNow()
 	}
+	return map[string]any{
+		"on":       goonseshBoard.tvStreamEnabled(),
+		"url":      goonseshTvStreamURL(agent),
+		"channel":  goonseshTvStreamChannel(channels).ID,
+		"watching": goonseshTvViewers.watching(time.Now(), onAir),
+	}
+}
+
+// goonseshTvStreamStatus: GET /goonsesh/api/tv/stream, the stream's state alone, which goonsesh's
+// remote asks again every few seconds while it is open.
+func goonseshTvStreamStatus(w http.ResponseWriter, r *http.Request) {
+	channels, err := goonseshTvLockedChannels()
+	if err != nil {
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"stream": goonseshTvStreamState(goonsesh.Current(), channels)})
 }
 
 // goonseshTvPickChannel: POST /goonsesh/api/tv/stream {"channel": "<id>"}, the remote control:
@@ -543,7 +569,9 @@ func goonseshTvStreamChannelList(w http.ResponseWriter, r *http.Request) {
 type goonseshTvOnAir struct {
 	Seg       int    `json:"seg"`
 	Channel   string `json:"channel"`
+	ChannelID string `json:"channelId"`
 	Number    int    `json:"number"`
+	SceneID   int    `json:"sceneId,omitempty"`
 	Title     string `json:"title,omitempty"` // none: black
 	Start     int64  `json:"start,omitempty"` // the plan's, unix ms
 	End       int64  `json:"end,omitempty"`
@@ -605,6 +633,7 @@ func goonseshTvStreamPlaylist(repo models.Repository) http.HandlerFunc {
 			http.Error(w, "GoonseshTV could not start.", http.StatusServiceUnavailable)
 			return
 		}
+		goonseshTvViewers.saw(r, -1, time.Now())
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-cache, no-store")
 		// A TV's Cast player is a page of its own (Google's): it reads the stream across origins.
@@ -653,6 +682,10 @@ func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	if m := goonseshTvSegmentNumber.FindStringSubmatch(name); m != nil {
+		seg, _ := strconv.Atoi(m[1])
+		goonseshTvViewers.saw(r, seg, time.Now())
+	}
 	info, err := f.Stat()
 	if err != nil {
 		http.NotFound(w, r)
@@ -662,6 +695,179 @@ func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+// goonseshTvStreamPreflight answers a player on another origin that asks first (a Cast player is a
+// page of Google's; Chrome asks before it reads from the home network).
+func goonseshTvStreamPreflight(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "*")
+	h.Set("Access-Control-Allow-Private-Network", "true")
+	h.Set("Access-Control-Max-Age", "600")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Who is watching (the streaming sessions running right now, and what each TV is receiving): a
+// device that asked for the playlist or a piece of it lately. A
+// player asks every few seconds while it plays, so one that stopped asking is gone. One per address:
+// a TV's player and its browser are one device. What it gets is what the piece it asked for last
+// shows: a device a few seconds behind the others still has the scene before.
+
+const goonseshTvWatchingFor = 20 * time.Second
+
+type goonseshTvViewer struct {
+	Name  string           `json:"name"`
+	Where string           `json:"address"`
+	Here  bool             `json:"here,omitempty"` // this computer itself
+	Since int64            `json:"since"`          // unix ms
+	OnAir *goonseshTvOnAir `json:"onAir,omitempty"`
+
+	rank int
+	seg  int
+	seen time.Time
+}
+
+type goonseshTvAudience struct {
+	mu      sync.Mutex
+	viewers map[string]*goonseshTvViewer
+}
+
+var goonseshTvViewers = &goonseshTvAudience{viewers: map[string]*goonseshTvViewer{}}
+
+// saw notes a request of the stream; seg is the piece asked for, -1 for the playlist.
+func (a *goonseshTvAudience) saw(r *http.Request, seg int, now time.Time) {
+	where := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(where); err == nil {
+		where = host
+	}
+	if ip, err := getRequestIPFromCtx(r.Context()); err == nil && ip != nil {
+		where = ip.String()
+	}
+	name, rank := goonseshTvDeviceName(r.UserAgent())
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := a.viewers[where]
+	if v == nil || now.Sub(v.seen) > goonseshTvWatchingFor {
+		v = &goonseshTvViewer{Where: where, Since: now.UnixMilli(), seg: -1, rank: -1}
+		a.viewers[where] = v
+	}
+	if rank > v.rank {
+		v.Name, v.rank = name, rank
+	}
+	if seg > v.seg {
+		v.seg = seg
+	}
+	v.seen = now
+}
+
+// watching is who watches now, the longest first, each with what it gets of `onAir`.
+func (a *goonseshTvAudience) watching(now time.Time, onAir []goonseshTvOnAir) []goonseshTvViewer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := []goonseshTvViewer{}
+	for key, v := range a.viewers {
+		if now.Sub(v.seen) > goonseshTvWatchingFor {
+			delete(a.viewers, key)
+			continue
+		}
+		seen := *v
+		ip := net.ParseIP(v.Where)
+		seen.Here = ip != nil && ip.IsLoopback()
+		for i := range onAir {
+			if onAir[i].Seg <= v.seg || (v.seg < 0 && i == len(onAir)-1) {
+				item := onAir[i]
+				seen.OnAir = &item
+			}
+		}
+		out = append(out, seen)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Since != out[j].Since {
+			return out[i].Since < out[j].Since
+		}
+		return out[i].Where < out[j].Where
+	})
+	return out
+}
+
+// goonseshTvDeviceName names a device by what its player says it is, and how sure that is: a TV or a
+// box (3), a player app (2), a browser or an Apple device's own player (1), nothing to go by (0).
+func goonseshTvDeviceName(agent string) (string, int) {
+	has := func(words ...string) bool {
+		for _, word := range words {
+			if strings.Contains(agent, word) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("CrKey"):
+		return "Chromecast", 3
+	case has("AppleTV", "Apple TV", "tvOS"):
+		return "Apple TV", 3
+	case has("Tizen"):
+		return "Samsung TV", 3
+	case has("Web0S", "webOS", "WebOS", "NetCast"):
+		return "LG TV", 3
+	case has("BRAVIA"):
+		return "Sony TV", 3
+	case has("Roku"):
+		return "Roku", 3
+	case has("Fire TV") || goonseshTvFireTv.MatchString(agent):
+		return "Fire TV", 3
+	case has("Android TV", "GoogleTV", "Google TV"):
+		return "Android TV", 3
+	case has("SMART-TV", "SmartTV", "HbbTV", "Smart TV"):
+		return "TV", 3
+	case has("TiviMate"):
+		return "TiviMate", 2
+	case has("Kodi"):
+		return "Kodi", 2
+	case has("VLC", "LibVLC"):
+		return "VLC", 2
+	case has("Lavf", "ffmpeg", "mpv"):
+		return "A player", 2
+	}
+	device := ""
+	switch {
+	case has("iPhone"):
+		device = "iPhone"
+	case has("iPad"):
+		device = "iPad"
+	case has("Android"):
+		device = "Android"
+	case has("Macintosh", "Mac OS X", "macOS"):
+		device = "Mac"
+	case has("Windows"):
+		device = "Windows"
+	case has("CrOS"):
+		device = "Chromebook"
+	case has("Linux"):
+		device = "Linux"
+	}
+	browser := ""
+	switch {
+	case has("Edg/"):
+		browser = "Edge"
+	case has("Firefox/"):
+		browser = "Firefox"
+	case has("OPR/"):
+		browser = "Opera"
+	case has("Chrome/"):
+		browser = "Chrome"
+	case has("Safari/"):
+		browser = "Safari"
+	}
+	switch {
+	case device == "":
+		return "A device", 0
+	case browser == "" || device == "iPhone" || device == "iPad":
+		return device, 1
+	}
+	return browser + " on " + device, 1
 }
 
 // The stream playing now.
@@ -838,6 +1044,7 @@ type goonseshTvPiece struct {
 	// What the page shows while it plays: the channel, the plan's scene (from start to end, unix ms)
 	// and what comes after it.
 	channel    string
+	channelID  string
 	number     int
 	title      string
 	start, end int64
@@ -926,13 +1133,13 @@ func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time
 			if next := goonseshTvSlotFrom(today, ms); next != nil {
 				piece.nextTitle, piece.nextStart = next.Title, next.Start
 			}
-			piece.channel, piece.number = channel.Name, number
+			piece.channel, piece.channelID, piece.number = channel.Name, channel.ID, number
 			return nil
 		}
 		piece = goonseshTvPiece{
 			sceneID: slot.SceneID, offset: time.Duration(ms-slot.Start) * time.Millisecond,
 			length: time.Duration(slot.End-ms) * time.Millisecond, nextFrom: time.UnixMilli(slot.End),
-			channel: channel.Name, number: number, title: slot.Title, start: slot.Start, end: slot.End,
+			channel: channel.Name, channelID: channel.ID, number: number, title: slot.Title, start: slot.Start, end: slot.End,
 		}
 		if next := goonseshTvSlotFrom(today, slot.End); next != nil {
 			piece.nextTitle, piece.nextStart = next.Title, next.Start
@@ -1123,10 +1330,10 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 		piece = goonseshTvProbe(ctx, mgr.FFProbe, piece)
 		encoder, maxHeight := goonseshTvEncoding(ff.Path(), piece.height)
 		args := goonseshTvPieceArgs(piece, live.dir, emitted, burst, after, encoder, maxHeight)
-		onAir := goonseshTvOnAir{Seg: goonseshTvNextSegment(live.dir), Channel: piece.channel, Number: piece.number,
-			NextTitle: piece.nextTitle, NextStart: piece.nextStart}
+		onAir := goonseshTvOnAir{Seg: goonseshTvNextSegment(live.dir), Channel: piece.channel, ChannelID: piece.channelID,
+			Number: piece.number, NextTitle: piece.nextTitle, NextStart: piece.nextStart}
 		if piece.path != "" {
-			onAir.Title, onAir.Start, onAir.End = piece.title, piece.start, piece.end
+			onAir.SceneID, onAir.Title, onAir.Start, onAir.End = piece.sceneID, piece.title, piece.start, piece.end
 		}
 		live.onAirFrom(onAir)
 		pieceCtx, endPiece := context.WithCancel(ctx)
