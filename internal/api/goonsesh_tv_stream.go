@@ -453,7 +453,7 @@ body.trouble .problem{display:block}
   }
   function render() {
     var item = current(), on = !!(item && item.title), now = Date.now() + offset;
-    if (pending && item && item.channel === pending.name) pending = null;
+    if (pending && item && (item.channelId ? item.channelId === pending.id : item.channel === pending.name)) pending = null;
     var shown = pending || (item ? { name: item.channel, number: item.number } : channel);
     el("channel").classList.toggle("pending", !!pending);
     el("number").textContent = shown.number;
@@ -495,16 +495,16 @@ body.trouble .problem{display:block}
     if (channels.length < 2) return;
     var at = 0;
     for (var i = 0; i < channels.length; i++) if (channels[i].id === (pending ? pending.id : channelId)) at = i;
-    var to = (at + by + channels.length) % channels.length;
-    pending = { id: channels[to].id, name: channels[to].name, number: to + 1 };
-    channelId = pending.id;
+    var to = (at + by + channels.length) % channels.length, id = channels[to].id;
+    pending = { id: id, name: channels[to].name, number: to + 1 };
+    channelId = id;
     render();
     show(6000);
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "/tv/channel", true);
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.onloadend = load;
-    xhr.send(JSON.stringify({ channel: pending.id }));
+    xhr.send(JSON.stringify({ channel: id }));
   }
   function play(sound) {
     video.muted = !sound;
@@ -631,9 +631,14 @@ body.trouble .problem{display:block}
     report("video", method + " " + what);
     if (method === "native" && hlsOk && !triedHls) startHls(what);
   });
-  if (!airplay && hlsOk) startHls("");
+  // The player that showed a picture here last time goes first (a Samsung's own: its hls.js cannot
+  // decode 4K).
+  var worked = "";
+  try { worked = localStorage.getItem("goonseshTvPlayer") || ""; } catch (e) {}
+  if (!airplay && hlsOk && !(worked === "native" && nativeHls)) startHls("");
   else if (nativeHls) {
     method = "native";
+    if (worked === "native") triedNative = true;
     video.src = source;
   } else {
     trouble("This browser can't play the picture", "no hls.js and no HLS of its own");
@@ -705,6 +710,7 @@ body.trouble .problem{display:block}
       if (!seenPlaying) {
         seenPlaying = true;
         report("playing", method + " " + video.videoWidth + "x" + video.videoHeight);
+        try { localStorage.setItem("goonseshTvPlayer", method); } catch (e) {}
         trouble("");
       }
       return;
@@ -721,7 +727,13 @@ body.trouble .problem{display:block}
     seenPlaying = false;
     if (method === "hls.js" && nativeHls && !triedNative) startNative("no picture in 20 s");
     else if (method === "native" && hlsOk && !triedHls) startHls("no picture in 20 s");
-    else trouble("No picture yet", what);
+    else {
+      trouble("No picture yet", what);
+      // The stream may have started afresh (the app restarted, its pieces counted from 0 again): the
+      // player that is left tunes in again.
+      if (method === "native") startNative("tune in again");
+      else if (hlsOk) startHls("tune in again");
+    }
   }
   setInterval(function () {
     if (Date.now() > hideAt) {
@@ -915,19 +927,27 @@ func goonseshTvStreamPlaylist(repo models.Repository) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache, no-store")
 		// A TV's Cast player is a page of its own (Google's): it reads the stream across origins.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		_, _ = w.Write([]byte(goonseshTvAbsoluteList(list, goonseshTvStreamPath0+"/")))
+		_, _ = w.Write([]byte(goonseshTvAbsoluteList(list, goonseshTvStreamPath0+"/", live.cuts.sequence(list))))
 	}
 }
 
 // goonseshTvAbsoluteList puts the pieces of a playlist at absolute paths, so the playlist reads the
 // same at /tv and at /tv.m3u8. ffmpeg marks the very first piece as a new scene, after nothing:
-// that mark goes (a stricter player stumbles on it), the marks between two scenes stay.
-func goonseshTvAbsoluteList(list string, prefix string) string {
+// that mark goes (a stricter player stumbles on it), the marks between two scenes stay, and
+// `discontinuities` is the number of them that already left the playlist (goonseshTvCuts).
+func goonseshTvAbsoluteList(list string, prefix string, discontinuities int) string {
 	lines := strings.Split(list, "\n")
 	first := strings.Contains(list, "#EXT-X-MEDIA-SEQUENCE:0\n")
-	out := make([]string, 0, len(lines))
+	out := make([]string, 0, len(lines)+1)
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#EXT-X-DISCONTINUITY-SEQUENCE:") {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") && discontinuities > 0 {
+			out = append(out, raw, "#EXT-X-DISCONTINUITY-SEQUENCE:"+strconv.Itoa(discontinuities))
+			continue
+		}
 		if first && line == "#EXT-X-DISCONTINUITY" {
 			continue
 		}
@@ -940,6 +960,67 @@ func goonseshTvAbsoluteList(list string, prefix string) string {
 		out = append(out, raw)
 	}
 	return strings.Join(out, "\n")
+}
+
+// goonseshTvCuts counts the marks between scenes (#EXT-X-DISCONTINUITY) that left a stream's
+// playlist. ffmpeg keeps no count of them, and a player needs it (#EXT-X-DISCONTINUITY-SEQUENCE)
+// once the first one leaves, or it stops: "discontinuity sequence mismatch", hls.js in Chrome. The
+// marks are counted as the playlist is read, every few seconds while a device watches: long before
+// one leaves it (goonseshTvListSegments pieces of 2 s).
+type goonseshTvCuts struct {
+	mu   sync.Mutex
+	seen []int // the first pieces of scenes still in the playlist, ascending
+	gone int   // marks before the playlist's first piece
+}
+
+// sequence is the number of marks before the first piece of `list`, the playlist read now.
+func (c *goonseshTvCuts) sequence(list string) int {
+	first, cuts := goonseshTvListCuts(list)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, seg := range cuts {
+		at := sort.SearchInts(c.seen, seg)
+		if at < len(c.seen) && c.seen[at] == seg {
+			continue
+		}
+		c.seen = append(c.seen, 0)
+		copy(c.seen[at+1:], c.seen[at:])
+		c.seen[at] = seg
+	}
+	if first < 0 {
+		return c.gone
+	}
+	n := sort.SearchInts(c.seen, first)
+	c.gone += n
+	c.seen = c.seen[n:]
+	return c.gone
+}
+
+// goonseshTvListCuts is a playlist's first piece (-1: none) and the pieces a mark stands before,
+// the very first piece of the stream left out (its mark goes, goonseshTvAbsoluteList).
+func goonseshTvListCuts(list string) (int, []int) {
+	seq, first, mark := 0, -1, false
+	var cuts []int
+	for _, raw := range strings.Split(list, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
+			seq, _ = strconv.Atoi(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
+		case line == "#EXT-X-DISCONTINUITY":
+			mark = true
+		case line != "" && !strings.HasPrefix(line, "#"):
+			if first < 0 {
+				first = seq
+			} else {
+				seq++
+			}
+			if mark && seq > 0 {
+				cuts = append(cuts, seq)
+			}
+			mark = false
+		}
+	}
+	return first, cuts
 }
 
 func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
@@ -1389,6 +1470,7 @@ type goonseshTvStream struct {
 	done     chan struct{}
 	switched chan struct{} // its device's channel changed
 	onAir    []goonseshTvOnAir
+	cuts     goonseshTvCuts
 
 	mu    sync.Mutex
 	asked time.Time

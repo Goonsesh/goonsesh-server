@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,12 +125,12 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 func TestATvPlaylistNamesItsPiecesByAbsolutePaths(t *testing.T) {
 	// The very first piece: no mark of a new scene before it.
 	start := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg1.ts\n"
-	if got, want := goonseshTvAbsoluteList(start, "/tv/"), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2.000000,\n/tv/seg0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n/tv/seg1.ts\n"; got != want {
+	if got, want := goonseshTvAbsoluteList(start, "/tv/", 0), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2.000000,\n/tv/seg0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n/tv/seg1.ts\n"; got != want {
 		t.Fatalf("the first piece: got\n%s\nwant\n%s", got, want)
 	}
 
 	in := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:4.000000,\nseg5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.000000,\nseg6.ts\n"
-	got := goonseshTvAbsoluteList(in, "/tv/")
+	got := goonseshTvAbsoluteList(in, "/tv/", 0)
 	want := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:4.000000,\n/tv/seg5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.000000,\n/tv/seg6.ts\n"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -983,5 +984,44 @@ func TestTheTvStartsWithTheLibrarysStudios(t *testing.T) {
 	}
 	if again := seed(); len(again) != 2 {
 		t.Fatalf("made again: %+v", again)
+	}
+}
+
+// A mark between scenes that left the playlist is counted, so the pieces after it keep their place
+// in a player ("discontinuity sequence mismatch (1!=0)", hls.js in Chrome, 2026-12-09).
+func TestTheTvPlaylistCountsTheScenesThatLeftIt(t *testing.T) {
+	list := func(seq int, marks ...int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:%d\n", seq)
+		for n := seq; n < seq+4; n++ {
+			if slices.Contains(marks, n) {
+				b.WriteString("#EXT-X-DISCONTINUITY\n")
+			}
+			fmt.Fprintf(&b, "#EXTINF:2.000000,\nseg%d.ts\n", n)
+		}
+		return b.String()
+	}
+	var cuts goonseshTvCuts
+	steps := []struct {
+		list string
+		want int
+	}{
+		{list(0, 0), 0},       // the first scene's mark goes
+		{list(1, 2), 0},       // a second scene at 2
+		{list(2, 2, 5), 0},    // its mark is the playlist's first: still in it
+		{list(3, 5), 1},       // gone: one
+		{list(4, 5), 1},       // asked again
+		{list(6, 7, 9), 2},    // 5 gone, unseen as the first piece; 7 and 9 new
+		{list(10, 10, 11), 4}, // 7 and 9 gone, 10 is the first piece
+		{list(12), 6},         // 10 and 11 gone
+	}
+	for i, step := range steps {
+		if got := cuts.sequence(step.list); got != step.want {
+			t.Fatalf("step %d: %d marks before the playlist, want %d", i, got, step.want)
+		}
+	}
+	got := goonseshTvAbsoluteList(list(3, 5), "/tv/", 1)
+	if !strings.Contains(got, "#EXT-X-MEDIA-SEQUENCE:3\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n") {
+		t.Fatalf("the count is not in the playlist:\n%s", got)
 	}
 }
