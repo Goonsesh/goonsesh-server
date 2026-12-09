@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stashapp/stash/internal/manager/config"
+	"github.com/stashapp/stash/pkg/ffmpeg"
 	"github.com/stashapp/stash/pkg/models"
 )
 
@@ -87,7 +89,8 @@ func TestTheTvStreamIsOffUntilSwitchedOn(t *testing.T) {
 	}
 }
 
-// A browser opening /tv gets a page that plays the stream; the page is the stream's own.
+// A browser opening /tv gets a page that plays the stream full screen, with the logo and what is on,
+// without a player's controls; the page is the stream's own.
 func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	page := goonseshTvStreamPage(models.Repository{})
 	req := httptest.NewRequest(http.MethodGet, "/tv", nil)
@@ -98,10 +101,14 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("%d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, "autoplay muted playsinline controls"} {
+	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline></video>`,
+		`<img class="logo" src="/tv/logo.png"`, `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
+	}
+	if strings.Contains(body, "controls") || strings.Contains(body, "–") || strings.Contains(body, "—") {
+		t.Error("a player's controls or a dash on the page")
 	}
 	if !strings.Contains(rec.Header().Get("Vary"), "Accept") {
 		t.Error("no Vary: Accept, a cache could give a player the page")
@@ -155,25 +162,32 @@ func TestWhatTheTvStreamPlaysNow(t *testing.T) {
 			t.Errorf("%s (%d): scene %d, black until %d; want %d, %d", c.situation, c.at, got, gapUntil, c.scene, c.gapUntil)
 		}
 	}
+	// What comes next: the first scene from then on.
+	if next := goonseshTvSlotFrom(today, 2000); next == nil || next.SceneID != 2 {
+		t.Errorf("after the first scene: %v", next)
+	}
+	if next := goonseshTvSlotFrom(today, 3000); next == nil || next.SceneID != 3 {
+		t.Errorf("after a gap: %v", next)
+	}
+	if next := goonseshTvSlotFrom(today, 100001); next != nil {
+		t.Errorf("after the day's last: %v", next)
+	}
 	// The end of the day without a scene: black until midnight, not past it.
 	if slot, gapUntil := goonseshTvSlotAt(nil, nil, 10000, 9000); slot != nil || gapUntil != 10000 {
 		t.Errorf("before midnight: %v, %d", slot, gapUntil)
 	}
 }
 
-// One piece's ffmpeg: the logo on the picture, a scene without sound gets silence, the pieces after
+// One piece's ffmpeg: a scene a TV plays leaves as it is (copied), any other is encoded at its size
+// at most the encoder's; the sound is AAC always, silence where a scene has none; the pieces after
 // the first are marked as a new scene, and the timestamps go on from what the playlist holds.
 func TestATvPiecesFfmpeg(t *testing.T) {
 	encoder := []string{"-c:v", "libx264"}
-	quiet := goonseshTvPiece{sceneID: 4, path: "/videos/a.mp4", offset: 90 * time.Second, length: 30 * time.Second}
-	joined := strings.Join(goonseshTvPieceArgs(quiet, "/live", "/tv/logo.png", 125*time.Second, 1, true, encoder), " ")
+	copied := goonseshTvPiece{sceneID: 4, path: "/videos/a.mp4", offset: 90 * time.Second, length: 30 * time.Second, copyVideo: true}
+	joined := strings.Join(goonseshTvPieceArgs(copied, "/live", 125*time.Second, 1, true, encoder, 2160), " ")
 	for _, want := range []string{
-		"-readrate 1 -readrate_initial_burst 1 -ss 90.000 -i /videos/a.mp4 -i /tv/logo.png",
-		"-f lavfi -i anullsrc=r=48000:cl=stereo",
-		"[1:v]format=rgba,colorchannelmixer=aa=0.6[logo];[frame][logo]overlay=x=48:y=40",
-		"-t 30.000",
-		"-map [v] -map 2:a:0",
-		"-c:v libx264",
+		"-readrate 1 -readrate_initial_burst 1 -ss 90.000 -i /videos/a.mp4 -readrate 1 -readrate_initial_burst 1 -f lavfi -i anullsrc=r=48000:cl=stereo",
+		"-t 30.000 -map 0:V:0 -map 1:a:0 -c:v copy -c:a aac",
 		"-output_ts_offset 125.000",
 		"discont_start",
 		"/live/seg%d.ts /live/live.m3u8",
@@ -182,18 +196,159 @@ func TestATvPiecesFfmpeg(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "libx264") || strings.Contains(joined, "-vf") || strings.Contains(joined, "overlay") {
+		t.Errorf("a copy encodes: %s", joined)
+	}
 
-	loud := goonseshTvPiece{sceneID: 5, path: "/videos/b.mp4", audio: true, length: time.Minute}
-	joined = strings.Join(goonseshTvPieceArgs(loud, "/live", "/tv/logo.png", 0, 8, false, encoder), " ")
-	if strings.Contains(joined, "anullsrc") || !strings.Contains(joined, "-map [v] -map 0:a:0") || strings.Contains(joined, "discont_start") || strings.Contains(joined, " -ss ") {
+	encoded := goonseshTvPiece{sceneID: 5, path: "/videos/b.mkv", audio: true, length: time.Minute}
+	joined = strings.Join(goonseshTvPieceArgs(encoded, "/live", 0, 8, false, encoder, 1080), " ")
+	for _, want := range []string{"-map 0:V:0 -map 0:a:0", `-vf scale=-2:min(ih\,1080),format=yuv420p -c:v libx264`, "-force_key_frames"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("encoded: missing %q in\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "anullsrc") || strings.Contains(joined, "discont_start") || strings.Contains(joined, " -ss ") || strings.Contains(joined, "copy") {
 		t.Errorf("a scene with sound, from its start, first: %s", joined)
 	}
 
-	// Black, and no logo where it could not be written.
 	black := goonseshTvPiece{length: time.Minute}
-	joined = strings.Join(goonseshTvPieceArgs(black, "/live", "", 0, 8, true, encoder), " ")
-	if !strings.Contains(joined, "color=c=black:s=1920x1080") || !strings.Contains(joined, "-map [v] -map 1:a:0") || strings.Contains(joined, "overlay") {
+	joined = strings.Join(goonseshTvPieceArgs(black, "/live", 0, 8, true, encoder, 1080), " ")
+	if !strings.Contains(joined, "color=c=black:s=1920x1080") || !strings.Contains(joined, "-map 0:V:0 -map 1:a:0 -vf format=yuv420p") {
 		t.Errorf("black: %s", joined)
+	}
+
+	// The encoder: the bitrate goes with the height, x264 no higher than 1080p.
+	saved := goonseshTvToolbox
+	goonseshTvToolboxOnce.Do(func() {})
+	t.Cleanup(func() { goonseshTvToolbox = saved })
+	goonseshTvToolbox = false
+	if args, most := goonseshTvEncoding("", 2160); most != 1080 || !strings.Contains(strings.Join(args, " "), "-maxrate 15M") {
+		t.Errorf("x264 at 4K: %v, %d", args, most)
+	}
+	goonseshTvToolbox = true
+	if args, most := goonseshTvEncoding("", 2160); most != 2160 || !strings.Contains(strings.Join(args, " "), "h264_videotoolbox -b:v 24M") {
+		t.Errorf("VideoToolbox at 4K: %v, %d", args, most)
+	}
+}
+
+// Copied: H.264 in 8 bit 4:2:0 up to 4K, not turned. Anything else is encoded.
+func TestTheTvCopiesWhatATvPlays(t *testing.T) {
+	file := func(codec, pix, profile string, w, h int, turned int64) *ffmpeg.VideoFile {
+		return &ffmpeg.VideoFile{VideoCodec: codec, Width: w, Height: h, Rotation: turned,
+			VideoStream: &ffmpeg.FFProbeStream{CodecName: codec, PixFmt: pix, Profile: profile}}
+	}
+	for _, c := range []struct {
+		file *ffmpeg.VideoFile
+		copy bool
+		what string
+	}{
+		{file("h264", "yuv420p", "High", 3840, 2160, 0), true, "4K H.264"},
+		{file("h264", "yuvj420p", "Main", 1280, 720, 0), true, "720p H.264, full range"},
+		{file("hevc", "yuv420p", "Main", 1920, 1080, 0), false, "HEVC"},
+		{file("h264", "yuv420p10le", "High 10", 1920, 1080, 0), false, "10 bit"},
+		{file("h264", "yuv444p", "High 4:4:4 Predictive", 1920, 1080, 0), false, "4:4:4"},
+		{file("h264", "yuv420p", "High", 1080, 1920, 90), false, "a turned phone video"},
+		{file("h264", "yuv420p", "High", 7680, 3840, 0), false, "8K"},
+	} {
+		if got := goonseshTvCopyable(c.file); got != c.copy {
+			t.Errorf("%s: copied %v, want %v", c.what, got, c.copy)
+		}
+	}
+}
+
+// A copy starts at the last keyframe at or before the scene's place, rounded up to the millisecond.
+func TestTheTvFindsTheKeyframeBefore(t *testing.T) {
+	packets := "8.000000,K__\n8.041708,___\n9.001000,K__\n9.5,___\nN/A,K__\n10.010000,K__\n"
+	if got, ok := goonseshTvLastKeyframe(packets, 0, 9800*time.Millisecond); !ok || got != 9001*time.Millisecond {
+		t.Errorf("at 9.8 s: %v %v", got, ok)
+	}
+	if got, ok := goonseshTvLastKeyframe(packets, 0, 10010*time.Millisecond); !ok || got != 10010*time.Millisecond {
+		t.Errorf("on a keyframe: %v %v", got, ok)
+	}
+	// The file's own start counts from its first timestamp.
+	if got, ok := goonseshTvLastKeyframe(packets, 1.0, 8500*time.Millisecond); !ok || got != 8001*time.Millisecond {
+		t.Errorf("a file starting at 1 s: %v %v", got, ok)
+	}
+	if _, ok := goonseshTvLastKeyframe(packets, 0, 7*time.Second); ok {
+		t.Error("a keyframe after the place")
+	}
+}
+
+// The page shows what is on its screen: what each piece shows, from its first segment; the channel
+// list a TV app asks for names the stream and the logo at the address the TV used.
+func TestTheTvPageKnowsWhatIsOn(t *testing.T) {
+	dir := t.TempDir()
+	if goonseshTvNextSegment(dir) != 0 {
+		t.Fatal("no playlist yet: the first piece starts at 0")
+	}
+	list := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:2.0,\nseg7.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1.2,\nseg8.ts\n"
+	if err := os.WriteFile(filepath.Join(dir, "live.m3u8"), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := goonseshTvNextSegment(dir); got != 9 {
+		t.Fatalf("next segment %d, want 9", got)
+	}
+
+	live := &goonseshTvStream{}
+	live.onAirFrom(goonseshTvOnAir{Seg: 0, Title: "A"})
+	live.onAirFrom(goonseshTvOnAir{Seg: 5, Title: "B"})
+	live.onAirFrom(goonseshTvOnAir{Seg: 5, Title: "C"}) // B wrote nothing
+	for i := range goonseshTvOnAirKept {
+		live.onAirFrom(goonseshTvOnAir{Seg: 10 + i, Title: "D"})
+	}
+	got := live.onAirNow()
+	if len(got) != goonseshTvOnAirKept || got[0].Seg != 10 {
+		t.Fatalf("kept %d, from %d", len(got), got[0].Seg)
+	}
+	other := &goonseshTvStream{}
+	other.onAirFrom(goonseshTvOnAir{Seg: 0, Title: "A"})
+	other.onAirFrom(goonseshTvOnAir{Seg: 5, Title: "B"})
+	other.onAirFrom(goonseshTvOnAir{Seg: 5, Title: "C"})
+	if items := other.onAirNow(); len(items) != 2 || items[1].Title != "C" {
+		t.Fatalf("a piece that wrote nothing stayed: %+v", items)
+	}
+
+	config.InitializeEmpty().SetConfigFile(filepath.Join(dir, "config.yml"))
+	goonseshTvHouse.mu.Lock()
+	saved := goonseshTvHouse.live
+	goonseshTvHouse.live = other
+	goonseshTvHouse.mu.Unlock()
+	t.Cleanup(func() {
+		goonseshTvHouse.mu.Lock()
+		goonseshTvHouse.live = saved
+		goonseshTvHouse.mu.Unlock()
+	})
+	rec := httptest.NewRecorder()
+	goonseshTvStreamNow(rec, httptest.NewRequest(http.MethodGet, "/tv/now", nil))
+	var now struct {
+		Now     int64             `json:"now"`
+		Channel string            `json:"channel"`
+		Number  int               `json:"number"`
+		OnAir   []goonseshTvOnAir `json:"onAir"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &now); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%d %s %v", rec.Code, rec.Body, err)
+	}
+	if now.Channel != "Everything" || now.Number != 1 || len(now.OnAir) != 2 || now.Now < time.Now().Add(-time.Minute).UnixMilli() {
+		t.Fatalf("now: %+v", now)
+	}
+	if other.idleFor(time.Now()) < time.Hour {
+		t.Fatal("asking what is on kept the stream playing")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/tv/playlist.m3u", nil)
+	req.Host = "192.168.0.109:9977"
+	rec = httptest.NewRecorder()
+	goonseshTvStreamChannelList(rec, req)
+	want := "#EXTM3U\n#EXTINF:-1 tvg-id=\"goonseshtv\" tvg-name=\"GoonseshTV\" tvg-logo=\"http://192.168.0.109:9977/tv/logo.png\" group-title=\"GoonseshTV\",GoonseshTV\nhttp://192.168.0.109:9977/tv.m3u8\n"
+	if rec.Body.String() != want {
+		t.Fatalf("the channel list:\n%s", rec.Body)
+	}
+	req.Host = "evil\"\n#EXTINF"
+	rec = httptest.NewRecorder()
+	goonseshTvStreamChannelList(rec, req)
+	if strings.Contains(rec.Body.String(), "evil") {
+		t.Fatalf("a strange host got into the list:\n%s", rec.Body)
 	}
 }
 
@@ -319,41 +474,50 @@ func TestTheTvRemotePicksTheHousesChannel(t *testing.T) {
 	}
 }
 
-// Two scenes back to back through the real ffmpeg (GOONSESH_TV_FFMPEG=<path to ffmpeg>; skipped
-// without): one with sound and one without, of two sizes, into one live playlist a player reads
-// through without an error, as long as both pieces together.
+// Two scenes back to back through the real ffmpeg (GOONSESH_TV_FFMPEG=<path to ffmpeg>, ffprobe
+// beside it; skipped without): one H.264 with sound, copied from the keyframe before its place, and
+// one that is encoded (4:4:4, no sound, another size), into one live playlist a player reads through
+// without an error, as long as both pieces together, the second starting at the segment the page
+// was told.
 func TestTwoTvPiecesPlayAsOneStream(t *testing.T) {
-	ffmpeg := os.Getenv("GOONSESH_TV_FFMPEG")
-	if ffmpeg == "" {
+	ffmpegPath := os.Getenv("GOONSESH_TV_FFMPEG")
+	if ffmpegPath == "" {
 		t.Skip("GOONSESH_TV_FFMPEG not set")
 	}
+	probe := ffmpeg.NewFFProbe(filepath.Join(filepath.Dir(ffmpegPath), "ffprobe"))
 	dir := t.TempDir()
 	run := func(args ...string) string {
-		out, err := exec.Command(ffmpeg, args...).CombinedOutput()
+		out, err := exec.Command(ffmpegPath, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("ffmpeg %v: %v\n%s", args, err, out)
 		}
 		return string(out)
 	}
-	loud, quiet := filepath.Join(dir, "loud.mp4"), filepath.Join(dir, "quiet.mp4")
+	loud, odd := filepath.Join(dir, "loud.mp4"), filepath.Join(dir, "odd.mp4")
 	run("-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25", "-f", "lavfi", "-i", "sine=f=440:r=44100",
-		"-t", "8", "-c:v", "libx264", "-c:a", "aac", loud)
-	run("-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=720x1280:r=60", "-t", "6", "-c:v", "libx264", quiet)
+		"-t", "9", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "aac", loud)
+	run("-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=720x1280:r=60", "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv444p", odd)
+
+	ctx := context.Background()
+	first := goonseshTvProbe(ctx, probe, goonseshTvPiece{path: loud, offset: 3 * time.Second, length: 5 * time.Second})
+	if !first.copyVideo || !first.audio || first.offset != 2*time.Second || first.length != 6*time.Second {
+		t.Fatalf("the H.264 scene: copied %v, sound %v, from %v for %v; want copied from the keyframe at 2 s for 6 s", first.copyVideo, first.audio, first.offset, first.length)
+	}
+	second := goonseshTvProbe(ctx, probe, goonseshTvPiece{path: odd, length: 6 * time.Second})
+	if second.copyVideo || second.audio || second.height != 1280 {
+		t.Fatalf("the 4:4:4 scene: copied %v, sound %v, %d high", second.copyVideo, second.audio, second.height)
+	}
 
 	live := filepath.Join(dir, "live")
 	if err := os.MkdirAll(live, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	logo := filepath.Join(dir, "logo.png")
-	if err := os.WriteFile(logo, goonseshTvLogo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	encoder := goonseshTvEncoder(ffmpeg)
-	first := goonseshTvPiece{path: loud, audio: true, offset: 3 * time.Second, length: 5 * time.Second}
-	second := goonseshTvPiece{path: quiet, length: 6 * time.Second}
-	run(goonseshTvPieceArgs(first, live, logo, 0, goonseshTvFirstBurst, false, encoder)...)
+	encoder, most := goonseshTvEncoding(ffmpegPath, first.height)
+	run(goonseshTvPieceArgs(first, live, 0, goonseshTvFirstBurst, false, encoder, most)...)
 	goonseshTvCleanPieces(live)
-	run(goonseshTvPieceArgs(second, live, logo, first.length+goonseshTvPieceGap, goonseshTvLaterBurst, true, encoder)...)
+	from := goonseshTvNextSegment(live)
+	encoder, most = goonseshTvEncoding(ffmpegPath, second.height)
+	run(goonseshTvPieceArgs(second, live, first.length+goonseshTvGapAfter(first), goonseshTvLaterBurst, true, encoder, most)...)
 	goonseshTvCleanPieces(live)
 
 	list, err := os.ReadFile(filepath.Join(live, "live.m3u8"))
@@ -363,12 +527,20 @@ func TestTwoTvPiecesPlayAsOneStream(t *testing.T) {
 	if strings.Count(string(list), "#EXT-X-DISCONTINUITY") < 1 || strings.Contains(string(list), "#EXT-X-ENDLIST") {
 		t.Fatalf("not one live playlist:\n%s", list)
 	}
-	// Read as a player would, to its end: a live playlist has none, so a copy gets one.
+	if !regexp.MustCompile(fmt.Sprintf(`#EXT-X-DISCONTINUITY\n#EXTINF:[0-9.]+,\nseg%d\.ts\n`, from)).Match(list) {
+		t.Fatalf("the second piece does not start at seg%d.ts:\n%s", from, list)
+	}
+	// The copy is the file's own picture.
+	if out := run("-hide_banner", "-i", filepath.Join(live, "seg0.ts"), "-f", "null", "-t", "0.1", "-"); !strings.Contains(out, "640x360") {
+		t.Fatalf("the copied piece is not the file's size:\n%s", out)
+	}
+	// Read as a player would, to its end: a live playlist has none, so a copy gets one. Each frame at
+	// its own time, as a player shows it (the scenes have their own frame rates).
 	ended := filepath.Join(live, "ended.m3u8")
 	if err := os.WriteFile(ended, append(list, []byte("#EXT-X-ENDLIST\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := run("-hide_banner", "-v", "error", "-i", ended, "-f", "null", "-")
+	out := run("-hide_banner", "-v", "error", "-i", ended, "-fps_mode", "passthrough", "-enc_time_base:v", "demux", "-f", "null", "-")
 	if strings.TrimSpace(out) != "" {
 		t.Fatalf("the playlist does not read cleanly:\n%s", out)
 	}
@@ -380,8 +552,8 @@ func TestTwoTvPiecesPlayAsOneStream(t *testing.T) {
 			total += d
 		}
 	}
-	if total < 10.5 || total > 11.5 {
-		t.Fatalf("%.1f s in the playlist, want 11:\n%s", total, list)
+	if total < 11.5 || total > 12.5 {
+		t.Fatalf("%.1f s in the playlist, want 12:\n%s", total, list)
 	}
 }
 

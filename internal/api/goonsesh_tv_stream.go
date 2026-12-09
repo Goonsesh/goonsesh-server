@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/stashapp/stash/internal/goonsesh"
 	"github.com/stashapp/stash/internal/manager"
+	"github.com/stashapp/stash/pkg/ffmpeg"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
 	"github.com/stashapp/stash/pkg/txn"
@@ -29,19 +31,24 @@ import (
 
 // GoonseshTV on the home network: with the app's switch on (it is off until the
 // member turns it on), this computer plays GoonseshTV at one fixed address for every device in the
-// house, http://<this computer>:9977/tv: a TV's browser or its own player, VLC, an IPTV app. A
-// browser gets a page that plays it; a player gets the live HLS (also at /tv.m3u8).
+// house, http://<this computer>:9977/tv. A browser gets a page that plays it full screen, with
+// GoonseshTV's logo and what is on now and next; a player (VLC, a TV's own) the live HLS, also at
+// /tv.m3u8; a TV app that asks for a channel list (an IPTV app) /tv/playlist.m3u.
 //
 // What plays there is one channel, the house's: picked in this app's window or with goonsesh on a
 // phone or a computer (POST /goonsesh/api/tv/stream), since a TV's remote cannot. It shows what that
-// channel's plan for the day has on (goonsesh_tv.go), the same as the guide on goonsesh.com, with
-// GoonseshTV's logo in the top left corner.
+// channel's plan for the day has on (goonsesh_tv.go), the same as the guide on goonsesh.com.
+//
+// A direct stream: a scene whose picture a TV plays as it is (H.264, 8 bit) leaves
+// as it is, copied and not encoded again, in the file's own size and quality, and the computer does
+// next to nothing. Any other (HEVC, 10 bit, a turned phone video) is encoded to H.264 at its size, up
+// to 4K. The sound is AAC stereo always, which costs nothing. So GoonseshTV's logo is the page's, not
+// in the picture: in the picture it would mean encoding every scene again.
 //
 // The home network only (goonseshLocalOnly) and never through the relay: it costs goonsesh nothing.
 // Nothing is open while the switch is off. It plays while a device watches: the first request starts
 // ffmpeg at the plan's scene and place now, and it stops a little after the last device asked for
-// more. Everything leaves in one shape (1080p H.264 at 30 frames, stereo AAC) whatever the videos
-// are: a TV's player never meets a change of size or format between two scenes.
+// more.
 
 const (
 	goonseshTvStreamPath0    = "/tv"
@@ -61,18 +68,30 @@ const (
 	// The timestamps leave this much between two pieces: a piece's sound and last picture end a
 	// little after its length (AAC frames, the last frame's own time), and the next must not start
 	// under them.
-	goonseshTvPieceGap                = 100 * time.Millisecond
-	goonseshTvWidth, goonseshTvHeight = 1920, 1080
-	// The logo, top left: its picture is goonsesh_tv_logo.png (72 px high), at this opacity.
-	goonseshTvLogoX, goonseshTvLogoY = 48, 40
-	goonseshTvLogoOpacity            = "0.6"
+	goonseshTvPieceGap = 100 * time.Millisecond
+	// A copied picture ends later still: ffmpeg cuts it at the length by the order frames are stored
+	// in, and the last ones shown can lie up to some frames past it (measured: 0.12 s at 25 frames).
+	goonseshTvCopyGap = time.Second
+	// Black, where the plan has nothing.
+	goonseshTvBlackWidth, goonseshTvBlackHeight = 1920, 1080
+	// A copy starts at a keyframe: the last one before the scene's place in the plan, looked for
+	// this far back (else the scene is encoded, which starts anywhere).
+	goonseshTvKeyframeLookBack = 20 * time.Second
+	// What the page shows is known for this many pieces back: what a player plays lies in them.
+	goonseshTvOnAirKept = 12
 )
 
-var goonseshTvSegmentName = regexp.MustCompile(`^seg[0-9]{1,9}\.ts$`)
+var (
+	goonseshTvSegmentName   = regexp.MustCompile(`^seg[0-9]{1,9}\.ts$`)
+	goonseshTvSegmentNumber = regexp.MustCompile(`seg([0-9]{1,9})\.ts`)
+	goonseshTvHostName      = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]{1,200}$`)
+)
 
 // A stream nobody asked for more of this long stops.
 var goonseshTvIdleAfter = 90 * time.Second
 
+// GoonseshTV's logo, for the page and a TV app's channel list.
+//
 //go:embed goonsesh_tv_logo.png
 var goonseshTvLogo []byte
 
@@ -104,6 +123,9 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 		r.Get(goonseshTvStreamPath0, goonseshTvStreamPage(repo))
 		r.Get(goonseshTvStreamPath0+".m3u8", goonseshTvStreamPlaylist(repo))
 		r.Get(goonseshTvStreamPath0+"/hls.js", goonseshTvStreamScript)
+		r.Get(goonseshTvStreamPath0+"/logo.png", goonseshTvStreamLogo)
+		r.Get(goonseshTvStreamPath0+"/now", goonseshTvStreamNow)
+		r.Get(goonseshTvStreamPath0+"/playlist.m3u", goonseshTvStreamChannelList)
 		r.Get(goonseshTvStreamPath0+"/{segment}", goonseshTvStreamSegment)
 	})
 }
@@ -138,6 +160,16 @@ func goonseshTvStreamChannel(channels []goonseshTvChannel) goonseshTvChannel {
 		return channels[0]
 	}
 	return goonseshTvChannel{ID: goonseshTvAllID, Name: "Everything"}
+}
+
+// goonseshTvChannelNumber is a channel's number, as the guide on goonsesh.com counts them.
+func goonseshTvChannelNumber(channels []goonseshTvChannel, id string) int {
+	for i, ch := range channels {
+		if ch.ID == id {
+			return i + 1
+		}
+	}
+	return 1
 }
 
 // goonseshTvStreamState is the stream as goonsesh.com and this app's window show it.
@@ -208,24 +240,145 @@ func goonseshTvStreamPage(repo models.Repository) http.HandlerFunc {
 	}
 }
 
-// A browser starts a video muted only: its controls give the sound. hls.js first: a browser that
-// says it plays HLS itself may not (Chromium's own HLS failed on the stream, 2026-12-09); the
-// browser's own where hls.js cannot run.
+// The page a browser gets at /tv: the stream full screen, GoonseshTV's logo faint in the top left (as
+// in Sesh mode), and for a while after it starts, after a change and on any key, touch or move of the
+// mouse: the channel, what is on from when to when, and what comes next, as GoonseshTV on goonsesh.com
+// shows them. No player controls: it is a TV. It starts with sound where the browser lets it, else
+// muted, saying so until the first key or touch, which also asks for full screen (a browser gives
+// that only for one). hls.js first: a browser that says it plays HLS itself may not (Chromium's own failed on the
+// stream, 2026-12-09). A TV's browser can be years old: no newer JavaScript.
 const goonseshTvPageHTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
 <title>GoonseshTV</title>
-<style>html,body{margin:0;height:100%;background:#000}video{display:block;width:100%;height:100%;object-fit:contain;background:#000}</style>
-</head><body>
-<video id="tv" autoplay muted playsinline controls></video>
+<link rel="icon" href="/tv/logo.png">
+<style>
+html{font-size:2.2vh}
+@media (max-height:640px){html{font-size:14px}}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+body.idle{cursor:none}
+video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain;background:#000}
+.logo{position:fixed;top:2.2vh;left:1.6vw;height:3.6vh;min-height:22px;opacity:.35;pointer-events:none}
+.osd{opacity:0;transition:opacity .35s ease;pointer-events:none}
+body.shown .osd{opacity:1}
+.channel{position:fixed;top:7.6vh;left:1.6vw;display:flex;align-items:center;padding:.35rem .8rem .35rem .35rem;border-radius:.7rem;background:rgba(0,0,0,.5);font-weight:800}
+.number{display:inline-block;min-width:1.6rem;height:1.6rem;line-height:1.6rem;margin-right:.6rem;padding:0 .35rem;box-sizing:border-box;border-radius:.45rem;background:#ED3EF7;text-align:center}
+.info{position:fixed;left:1.6vw;right:1.6vw;bottom:3vh;padding:.8rem 1rem;border-radius:.8rem;background:rgba(0,0,0,.5)}
+.row{display:flex;align-items:baseline}
+.title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:1.1rem;font-weight:800}
+.time{flex:none;margin-left:.8rem;font-size:.82rem;opacity:.75}
+.bar{height:.25rem;margin-top:.55rem;overflow:hidden;border-radius:1rem;background:rgba(255,255,255,.25)}
+.fill{height:100%;width:0;background:#ED3EF7;transition:width 1s linear}
+.next{margin-top:.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem;opacity:.8}
+.sound{position:fixed;top:2.2vh;right:1.6vw;display:none;padding:.45rem .9rem;border-radius:1rem;background:rgba(0,0,0,.6);font-weight:700}
+body.muted .sound{display:block}
+[hidden]{display:none!important}
+</style>
+</head><body class="shown">
+<video id="tv" playsinline></video>
+<img class="logo" src="/tv/logo.png" alt="GoonseshTV">
+<div class="osd channel"><span class="number" id="number"></span><span id="name"></span></div>
+<div class="osd info">
+<div class="row"><span class="title" id="title"></span><span class="time" id="time"></span></div>
+<div class="bar" id="bar"><div class="fill" id="fill"></div></div>
+<div class="next" id="next"><span id="nextLead"></span><strong id="nextTitle"></strong></div>
+</div>
+<div class="sound">Tap or press OK for sound</div>
 <script src="/tv/hls.js"></script>
 <script>
 (function () {
-  var video = document.getElementById("tv"), source = "/tv.m3u8";
+  var video = document.getElementById("tv"), source = "/tv.m3u8", body = document.body;
+  var onAir = [], channel = { name: "", number: "" }, offset = 0, playing = -1, shownKey = "", hideAt = 0, started = false;
+  function el(id) { return document.getElementById(id); }
+  function clock(ms) {
+    var d = new Date(ms);
+    try { return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+    catch (e) { return d.getHours() + ":" + ("0" + d.getMinutes()).slice(-2); }
+  }
+  function show(ms) {
+    hideAt = Math.max(hideAt, Date.now() + ms);
+    body.classList.add("shown");
+    body.classList.remove("idle");
+  }
+  // What the screen shows: the piece the segment playing belongs to (the last one without hls.js).
+  function current() {
+    var item = null;
+    for (var i = 0; i < onAir.length; i++) {
+      if (playing < 0 || onAir[i].seg <= playing) item = onAir[i];
+    }
+    return item || onAir[0] || null;
+  }
+  function render() {
+    var item = current(), on = !!(item && item.title), now = Date.now() + offset;
+    el("number").textContent = item ? item.number : channel.number;
+    el("name").textContent = item ? item.channel : channel.name;
+    el("title").textContent = on ? item.title : item ? "Off the air" : "Tuning in";
+    el("time").textContent = on ? clock(item.start) + " to " + clock(item.end) : "";
+    el("bar").hidden = !on;
+    if (on) el("fill").style.width = Math.max(0, Math.min(100, (now - item.start) / (item.end - item.start) * 100)) + "%";
+    var next = !!(item && item.nextTitle);
+    el("next").hidden = !next;
+    el("nextLead").textContent = next ? (on ? "Up next at " + clock(item.nextStart) + ": " : "Back at " + clock(item.nextStart) + " with ") : "";
+    el("nextTitle").textContent = next ? item.nextTitle : "";
+    var key = item ? item.seg + "/" + item.channel : "";
+    if (key !== shownKey) {
+      shownKey = key;
+      show(6000);
+    }
+  }
+  function load() {
+    var asked = Date.now(), xhr = new XMLHttpRequest();
+    xhr.open("GET", "/tv/now", true);
+    xhr.onload = function () {
+      if (xhr.status !== 200) return;
+      try {
+        var d = JSON.parse(xhr.responseText);
+        offset = d.now - (asked + Date.now()) / 2;
+        onAir = d.onAir || [];
+        channel = { name: d.channel || "", number: d.number || "" };
+        render();
+      } catch (e) {}
+    };
+    xhr.send();
+  }
+  function play(sound) {
+    video.muted = !sound;
+    var p = video.play();
+    if (p && p.then) {
+      p.then(function () { body.classList.toggle("muted", video.muted); }, function () { if (sound) play(false); });
+    } else {
+      body.classList.toggle("muted", video.muted);
+    }
+  }
+  function full() {
+    var root = document.documentElement;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    var ask = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (!ask) return;
+    try {
+      var p = ask.call(root);
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function wake(event) {
+    show(5000);
+    var key = event.type === "keydown" ? event.keyCode || 0 : -1;
+    if (key === 27 || key === 8 || key === 10009 || key === 461) return; // Escape, a TV remote's back
+    if (video.muted) play(true);
+    if (key === -1 || key === 13) full();
+  }
   if (window.Hls && window.Hls.isSupported()) {
     var hls = new window.Hls({ liveSyncDurationCount: 3 });
     hls.loadSource(source);
     hls.attachMedia(video);
+    hls.on(window.Hls.Events.FRAG_CHANGED, function (_, data) {
+      var m = /seg(\d+)\.ts/.exec((data && data.frag && (data.frag.relurl || data.frag.url)) || "");
+      if (m) {
+        playing = parseInt(m[1], 10);
+        render();
+      }
+    });
     hls.on(window.Hls.Events.ERROR, function (_, data) {
       if (!data.fatal) return;
       if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
@@ -234,9 +387,27 @@ const goonseshTvPageHTML = `<!doctype html>
   } else {
     video.src = source;
   }
-  var play = function () { video.play().catch(function () {}); };
-  video.addEventListener("loadedmetadata", play);
-  play();
+  video.addEventListener("loadedmetadata", function () {
+    if (started) return;
+    started = true;
+    play(true);
+  });
+  document.addEventListener("click", wake);
+  document.addEventListener("touchend", wake);
+  document.addEventListener("keydown", wake);
+  document.addEventListener("mousemove", function () { show(3000); });
+  setInterval(function () {
+    if (Date.now() > hideAt) {
+      body.classList.remove("shown");
+      body.classList.add("idle");
+    }
+    if (started && video.paused && video.readyState > 2) play(!video.muted);
+    render();
+  }, 1000);
+  setInterval(load, 5000);
+  show(8000);
+  load();
+  full();
 })();
 </script>
 </body></html>
@@ -246,6 +417,62 @@ func goonseshTvStreamScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	_, _ = w.Write(goonseshTvHlsJS)
+}
+
+func goonseshTvStreamLogo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(goonseshTvLogo)
+}
+
+// goonseshTvStreamChannelList is what a TV app that asks for a channel list gets (an IPTV app:
+// TiviMate, OTT Navigator, Kodi's IPTV client): GoonseshTV as its one channel, with its logo. The
+// stream's own playlist is no such list: an app reading it as one finds its pieces as channels.
+// The addresses are the ones the TV used to ask.
+func goonseshTvStreamChannelList(w http.ResponseWriter, r *http.Request) {
+	base := "http://" + r.Host
+	if !goonseshTvHostName.MatchString(r.Host) {
+		base = strings.TrimSuffix(goonseshTvStreamURL(goonsesh.Current()), goonseshTvStreamPath0)
+	}
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1 tvg-id=\"goonseshtv\" tvg-name=\"GoonseshTV\" tvg-logo=\"%[1]s/tv/logo.png\" group-title=\"GoonseshTV\",GoonseshTV\n%[1]s/tv.m3u8\n", base)
+}
+
+// goonseshTvOnAir is what one piece of the stream shows, from its first segment on: the page knows
+// the segment it plays (hls.js), so it names what is on its screen, not where the computer is (a
+// player is some seconds behind it).
+type goonseshTvOnAir struct {
+	Seg       int    `json:"seg"`
+	Channel   string `json:"channel"`
+	Number    int    `json:"number"`
+	Title     string `json:"title,omitempty"` // none: black
+	Start     int64  `json:"start,omitempty"` // the plan's, unix ms
+	End       int64  `json:"end,omitempty"`
+	NextTitle string `json:"nextTitle,omitempty"`
+	NextStart int64  `json:"nextStart,omitempty"`
+}
+
+// goonseshTvStreamNow is what the page shows: the house's channel, and what the pieces the stream
+// played lately have on. Asking does not keep the stream playing.
+func goonseshTvStreamNow(w http.ResponseWriter, r *http.Request) {
+	channels, err := goonseshTvLockedChannels()
+	if err != nil {
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	channel := goonseshTvStreamChannel(channels)
+	onAir := []goonseshTvOnAir{}
+	goonseshTvHouse.mu.Lock()
+	live := goonseshTvHouse.live
+	goonseshTvHouse.mu.Unlock()
+	if live != nil {
+		onAir = live.onAirNow()
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{
+		"now": time.Now().UnixMilli(), "channel": channel.Name, "number": goonseshTvChannelNumber(channels, channel.ID), "onAir": onAir,
+	})
 }
 
 // goonseshTvStreamPlaylist answers the live playlist, its pieces at absolute paths. The first
@@ -327,6 +554,7 @@ type goonseshTvStream struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	switched chan struct{} // the house's channel changed
+	onAir    []goonseshTvOnAir
 
 	mu    sync.Mutex
 	asked time.Time
@@ -342,6 +570,26 @@ func (c *goonseshTvStream) idleFor(now time.Time) time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return now.Sub(c.asked)
+}
+
+// onAirFrom notes what the stream shows from segment item.Seg on. A piece that wrote nothing (a
+// scene that would not play) gives its place to the next.
+func (c *goonseshTvStream) onAirFrom(item goonseshTvOnAir) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for n := len(c.onAir); n > 0 && c.onAir[n-1].Seg >= item.Seg; n = len(c.onAir) {
+		c.onAir = c.onAir[:n-1]
+	}
+	c.onAir = append(c.onAir, item)
+	if len(c.onAir) > goonseshTvOnAirKept {
+		c.onAir = c.onAir[len(c.onAir)-goonseshTvOnAirKept:]
+	}
+}
+
+func (c *goonseshTvStream) onAirNow() []goonseshTvOnAir {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]goonseshTvOnAir{}, c.onAir...)
 }
 
 // waitForList waits for the playlist with at least `pieces` pieces.
@@ -470,6 +718,17 @@ type goonseshTvPiece struct {
 	offset   time.Duration
 	length   time.Duration
 	nextFrom time.Time // where the plan goes on after this piece
+	// What the page shows while it plays: the channel, the plan's scene (from start to end, unix ms)
+	// and what comes after it.
+	channel    string
+	number     int
+	title      string
+	start, end int64
+	nextTitle  string
+	nextStart  int64
+	// How its picture leaves (goonseshTvProbe): copied as it is, or encoded; its height.
+	copyVideo bool
+	height    int
 }
 
 // goonseshTvSlotAt finds what the plan has on at `at` (unix ms): a slot of today's plan, else the
@@ -496,17 +755,37 @@ func goonseshTvSlotAt(today, yesterday []goonseshTvSlot, dayEnd, at int64) (*goo
 	return nil, until
 }
 
+// goonseshTvGapAfter is the time the timestamps leave after a piece, before the next one's.
+func goonseshTvGapAfter(p goonseshTvPiece) time.Duration {
+	if p.copyVideo {
+		return goonseshTvCopyGap
+	}
+	return goonseshTvPieceGap
+}
+
+// goonseshTvSlotFrom is the plan's first scene from `at` on (nil: none until the day's end).
+func goonseshTvSlotFrom(slots []goonseshTvSlot, at int64) *goonseshTvSlot {
+	for i := range slots {
+		if slots[i].Start >= at {
+			return &slots[i]
+		}
+	}
+	return nil
+}
+
 // goonseshTvPieceAt is what the house's channel has on at `at`, and that channel.
 func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time, broken map[int]bool) (goonseshTvPiece, string, error) {
 	var piece goonseshTvPiece
-	var channelID string
+	var channel goonseshTvChannel
 	err := txn.WithReadTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
 		goonseshTvMu.Lock()
 		// The day's plan is asked with every channel: one asked alone would drop the others from it.
 		channels, err := goonseshTvChannels()
 		var plan *goonseshTvPlan
+		number := 1
 		if err == nil {
-			channelID = goonseshTvStreamChannel(channels).ID
+			channel = goonseshTvStreamChannel(channels)
+			number = goonseshTvChannelNumber(channels, channel.ID)
 			plan, err = goonseshTvPlanFor(ctx, repo, channels, at)
 		}
 		var yesterday goonseshTvPlan
@@ -519,18 +798,27 @@ func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time
 			return err
 		}
 		ms := at.UnixMilli()
-		slot, gapUntil := goonseshTvSlotAt(plan.Channels[channelID], yesterday.Channels[channelID], plan.End, ms)
+		today := plan.Channels[channel.ID]
+		slot, gapUntil := goonseshTvSlotAt(today, yesterday.Channels[channel.ID], plan.End, ms)
 		if slot == nil || broken[slot.SceneID] {
 			end := gapUntil
 			if slot != nil {
 				end = min(slot.End, ms+goonseshTvGapMax.Milliseconds())
 			}
 			piece = goonseshTvPiece{length: time.Duration(end-ms) * time.Millisecond, nextFrom: time.UnixMilli(end)}
+			if next := goonseshTvSlotFrom(today, ms); next != nil {
+				piece.nextTitle, piece.nextStart = next.Title, next.Start
+			}
+			piece.channel, piece.number = channel.Name, number
 			return nil
 		}
 		piece = goonseshTvPiece{
 			sceneID: slot.SceneID, offset: time.Duration(ms-slot.Start) * time.Millisecond,
 			length: time.Duration(slot.End-ms) * time.Millisecond, nextFrom: time.UnixMilli(slot.End),
+			channel: channel.Name, number: number, title: slot.Title, start: slot.Start, end: slot.End,
+		}
+		if next := goonseshTvSlotFrom(today, slot.End); next != nil {
+			piece.nextTitle, piece.nextStart = next.Title, next.Start
 		}
 		scene, err := repo.Scene.Find(ctx, slot.SceneID)
 		if err != nil || scene == nil {
@@ -548,22 +836,113 @@ func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time
 		piece.length = goonseshTvGapMax
 		piece.nextFrom = at.Add(goonseshTvGapMax)
 	}
-	return piece, channelID, err
+	return piece, channel.ID, err
 }
 
-// goonseshTvLogoFile is the logo where ffmpeg reads it ("" if it cannot be written: no logo then).
-func goonseshTvLogoFile() string {
-	path := filepath.Join(goonseshTvDir(), "logo.png")
-	if raw, err := os.ReadFile(path); err == nil && string(raw) == string(goonseshTvLogo) {
-		return path
+// goonseshTvProbe decides how a scene's picture leaves: copied where a TV plays it as it is, else
+// encoded. A copy can only start at a keyframe: the last one before the scene's place in the plan,
+// so it starts a little earlier and is that much longer. A file that cannot be read stays as it was
+// asked: ffmpeg fails on it, and it is marked as one that does not play.
+func goonseshTvProbe(ctx context.Context, probe *ffmpeg.FFProbe, p goonseshTvPiece) goonseshTvPiece {
+	p.height = goonseshTvBlackHeight
+	if p.path == "" || probe == nil {
+		return p
 	}
-	if err := os.MkdirAll(goonseshTvDir(), 0o700); err != nil {
-		return ""
+	file, err := probe.NewVideoFile(p.path)
+	if err != nil || file.VideoStream == nil {
+		return p
 	}
-	if err := os.WriteFile(path, goonseshTvLogo, 0o600); err != nil {
-		return ""
+	p.audio = file.AudioCodec != ""
+	if file.Height > 0 {
+		p.height = file.Height
 	}
-	return path
+	if !goonseshTvCopyable(file) {
+		return p
+	}
+	if p.offset > 0 {
+		keyframe, ok := goonseshTvKeyframeBefore(ctx, probe.Path(), p.path, file.StartTime, p.offset)
+		if !ok {
+			return p
+		}
+		p.length += p.offset - keyframe
+		p.offset = keyframe
+	}
+	p.copyVideo = true
+	return p
+}
+
+// goonseshTvCopyable: a picture a TV and a browser play as it is. H.264 in 8 bit 4:2:0, up to 4K,
+// and not turned (a phone video's turn is a mark in its file the stream would lose).
+func goonseshTvCopyable(file *ffmpeg.VideoFile) bool {
+	s := file.VideoStream
+	if file.VideoCodec != "h264" || file.Rotation != 0 || file.Width > 4096 || file.Height > 2304 {
+		return false
+	}
+	if s.PixFmt != "yuv420p" && s.PixFmt != "yuvj420p" {
+		return false
+	}
+	for _, unusual := range []string{"10", "4:2:2", "4:4:4"} {
+		if strings.Contains(s.Profile, unusual) {
+			return false
+		}
+	}
+	return true
+}
+
+// goonseshTvKeyframeBefore is the picture's last keyframe at or before `at` (from the file's start),
+// within goonseshTvKeyframeLookBack.
+func goonseshTvKeyframeBefore(ctx context.Context, ffprobePath, path string, startTime float64, at time.Duration) (time.Duration, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	from := max(0, (at-goonseshTvKeyframeLookBack).Seconds()) + startTime
+	to := at.Seconds() + startTime + 0.5
+	out, err := exec.CommandContext(ctx, ffprobePath, "-v", "error", "-select_streams", "V:0",
+		"-show_entries", "packet=pts_time,flags", "-of", "csv=p=0",
+		"-read_intervals", fmt.Sprintf("%.3f%%%.3f", from, to), path).Output()
+	if err != nil {
+		return 0, false
+	}
+	return goonseshTvLastKeyframe(string(out), startTime, at)
+}
+
+// goonseshTvLastKeyframe reads ffprobe's packets ("<pts_time>,<flags>", K for a keyframe) for the last
+// keyframe at or before `at`. Rounded up to the millisecond: a seek to a hair before a keyframe would
+// land on the one before it.
+func goonseshTvLastKeyframe(packets string, startTime float64, at time.Duration) (time.Duration, bool) {
+	limit := at.Seconds() + startTime + 0.0005
+	best, found := 0.0, false
+	for _, line := range strings.Split(packets, "\n") {
+		pts, flags, ok := strings.Cut(strings.TrimSpace(line), ",")
+		if !ok || !strings.HasPrefix(flags, "K") {
+			continue
+		}
+		t, err := strconv.ParseFloat(pts, 64)
+		if err != nil || t > limit || (found && t <= best) {
+			continue
+		}
+		best, found = t, true
+	}
+	if !found {
+		return 0, false
+	}
+	ms := max(0, math.Ceil((best-startTime)*1000))
+	return time.Duration(ms) * time.Millisecond, true
+}
+
+// goonseshTvNextSegment is the number ffmpeg gives the next piece's first segment: one after the
+// playlist's last (append_list goes on from it), 0 for the first.
+func goonseshTvNextSegment(dir string) int {
+	raw, err := os.ReadFile(filepath.Join(dir, "live.m3u8"))
+	if err != nil {
+		return 0
+	}
+	next := 0
+	for _, m := range goonseshTvSegmentNumber.FindAllStringSubmatch(string(raw), -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n+1 > next {
+			next = n + 1
+		}
+	}
+	return next
 }
 
 // goonseshTvPlay runs the stream until it is stopped: piece after piece, along the plan of the
@@ -583,7 +962,6 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 		_ = os.RemoveAll(live.dir)
 		_ = os.MkdirAll(live.dir, 0o700)
 	}
-	logo := goonseshTvLogoFile()
 	broken := map[int]bool{}
 	streamAt := time.Now()
 	var emitted time.Duration // what the playlist holds so far: the next piece's timestamps go on from it
@@ -619,12 +997,21 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 			streamAt = piece.nextFrom
 			continue
 		}
-		ff := manager.GetInstance().FFMpeg
+		mgr := manager.GetInstance()
+		ff := mgr.FFMpeg
 		if ff == nil {
 			logger.Warnf("[goonsesh] GoonseshTV: no ffmpeg")
 			return
 		}
-		args := goonseshTvPieceArgs(piece, live.dir, logo, emitted, burst, after, goonseshTvEncoder(ff.Path()))
+		piece = goonseshTvProbe(ctx, mgr.FFProbe, piece)
+		encoder, maxHeight := goonseshTvEncoding(ff.Path(), piece.height)
+		args := goonseshTvPieceArgs(piece, live.dir, emitted, burst, after, encoder, maxHeight)
+		onAir := goonseshTvOnAir{Seg: goonseshTvNextSegment(live.dir), Channel: piece.channel, Number: piece.number,
+			NextTitle: piece.nextTitle, NextStart: piece.nextStart}
+		if piece.path != "" {
+			onAir.Title, onAir.Start, onAir.End = piece.title, piece.start, piece.end
+		}
+		live.onAirFrom(onAir)
 		pieceCtx, endPiece := context.WithCancel(ctx)
 		cmd := ff.Command(pieceCtx, args)
 		// Ended, ffmpeg finishes the piece it is writing: the playlist keeps it whole.
@@ -662,7 +1049,7 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 		if switched.Load() {
 			// At most what ffmpeg could have read: the burst and the time since. The next channel's
 			// timestamps start after it, a little later at worst.
-			emitted += min(piece.length, time.Duration(burst)*time.Second+time.Since(started)) + goonseshTvPieceGap
+			emitted += min(piece.length, time.Duration(burst)*time.Second+time.Since(started)) + goonseshTvGapAfter(piece)
 			streamAt = time.Now()
 			burst, after = goonseshTvSwitchBurst, true
 			continue
@@ -677,7 +1064,7 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 			continue
 		}
 		streamAt = piece.nextFrom
-		emitted += piece.length + goonseshTvPieceGap
+		emitted += piece.length + goonseshTvGapAfter(piece)
 		burst, after = goonseshTvLaterBurst, true
 		goonseshTvCleanPieces(live.dir)
 	}
@@ -746,9 +1133,10 @@ func goonseshTvKillLeftover() bool {
 	return true
 }
 
-// goonseshTvPieceArgs is the ffmpeg of one piece, added to the live playlist: the scene (or black)
-// in the stream's one shape, the logo on it, silence where the scene has no sound.
-func goonseshTvPieceArgs(p goonseshTvPiece, dir, logo string, emitted time.Duration, burst int, after bool, encoder []string) []string {
+// goonseshTvPieceArgs is the ffmpeg of one piece, added to the live playlist: the scene's picture
+// copied or encoded (black where the plan has nothing), its sound as AAC stereo, silence where it
+// has none.
+func goonseshTvPieceArgs(p goonseshTvPiece, dir string, emitted time.Duration, burst int, after bool, encoder []string, maxHeight int) []string {
 	secs := func(d time.Duration) string { return strconv.FormatFloat(d.Seconds(), 'f', 3, 64) }
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
 	rate := []string{"-readrate", "1", "-readrate_initial_burst", strconv.Itoa(burst)}
@@ -759,34 +1147,29 @@ func goonseshTvPieceArgs(p goonseshTvPiece, dir, logo string, emitted time.Durat
 		}
 		args = append(args, "-i", p.path)
 	} else {
-		args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=30", goonseshTvWidth, goonseshTvHeight))
-	}
-	inputs := 1
-	logoInput := -1
-	if logo != "" {
-		args = append(args, "-i", logo)
-		logoInput, inputs = inputs, inputs+1
+		args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=30", goonseshTvBlackWidth, goonseshTvBlackHeight))
 	}
 	audio := "0:a:0"
 	if p.path == "" || !p.audio {
 		args = append(args, rate...)
 		args = append(args, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo")
-		audio = fmt.Sprintf("%d:a:0", inputs)
+		audio = "1:a:0"
 	}
-	frame := fmt.Sprintf("[0:v:0]scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-		goonseshTvWidth, goonseshTvHeight, goonseshTvWidth, goonseshTvHeight)
-	if logoInput >= 0 {
-		frame += fmt.Sprintf("[frame];[%d:v]format=rgba,colorchannelmixer=aa=%s[logo];[frame][logo]overlay=x=%d:y=%d,format=yuv420p[v]",
-			logoInput, goonseshTvLogoOpacity, goonseshTvLogoX, goonseshTvLogoY)
+	// V: the picture, not a cover a file carries as a second one.
+	args = append(args, "-t", secs(p.length), "-map", "0:V:0", "-map", audio)
+	if p.copyVideo {
+		args = append(args, "-c:v", "copy")
 	} else {
-		frame += ",format=yuv420p[v]"
+		filter := "format=yuv420p"
+		if p.path != "" {
+			filter = fmt.Sprintf("scale=-2:min(ih\\,%d),format=yuv420p", maxHeight)
+		}
+		args = append(args, "-vf", filter)
+		args = append(args, encoder...)
+		args = append(args, "-g", "60", "-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", goonseshTvSegmentSeconds))
 	}
-	args = append(args, "-t", secs(p.length), "-filter_complex", frame, "-map", "[v]", "-map", audio)
-	args = append(args, encoder...)
 	args = append(args,
-		"-g", strconv.Itoa(30*goonseshTvSegmentSeconds),
-		"-force_key_frames", fmt.Sprintf("expr:gte(t,n_forced*%d)", goonseshTvSegmentSeconds),
-		"-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000",
+		"-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000",
 		"-output_ts_offset", secs(emitted),
 		"-sn", "-dn",
 	)
@@ -806,16 +1189,16 @@ func goonseshTvPieceArgs(p goonseshTvPiece, dir, logo string, emitted time.Durat
 }
 
 var (
-	goonseshTvEncoderOnce sync.Once
-	goonseshTvEncoderArgs []string
+	goonseshTvToolboxOnce sync.Once
+	goonseshTvToolbox     bool
 )
 
-// goonseshTvEncoder is the H.264 encoder: the Mac's own (VideoToolbox) where it works, which
-// leaves the processor nearly idle, else x264.
-func goonseshTvEncoder(ffmpegPath string) []string {
-	goonseshTvEncoderOnce.Do(func() {
-		goonseshTvEncoderArgs = []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M",
-			"-profile:v", "high", "-level", "4.1", "-sc_threshold", "0"}
+// goonseshTvEncoding is how a picture that cannot be copied is encoded, and the height it is made
+// at most: the Mac's own H.264 encoder (VideoToolbox) where it works, which leaves the processor
+// nearly idle, up to 4K; else x264 up to 1080p, which any computer encodes as fast as it plays. The
+// bitrate goes with the height.
+func goonseshTvEncoding(ffmpegPath string, height int) ([]string, int) {
+	goonseshTvToolboxOnce.Do(func() {
 		if runtime.GOOS != "darwin" {
 			return
 		}
@@ -823,12 +1206,30 @@ func goonseshTvEncoder(ffmpegPath string) []string {
 		defer cancel()
 		probe := exec.CommandContext(ctx, ffmpegPath, "-hide_banner", "-loglevel", "error", "-nostdin",
 			"-f", "lavfi", "-i", "color=c=black:s=1280x720:r=30", "-t", "0.5", "-c:v", "h264_videotoolbox", "-f", "null", "-")
-		if probe.Run() == nil {
-			goonseshTvEncoderArgs = []string{"-c:v", "h264_videotoolbox", "-b:v", "6M", "-maxrate", "8M", "-bufsize", "12M",
-				"-profile:v", "high", "-allow_sw", "1"}
-		}
+		goonseshTvToolbox = probe.Run() == nil
 	})
-	return goonseshTvEncoderArgs
+	maxHeight := 1080
+	if goonseshTvToolbox {
+		maxHeight = 2160
+	}
+	if height <= 0 {
+		height = goonseshTvBlackHeight
+	}
+	height = min(height, maxHeight)
+	mbps := 6
+	switch {
+	case height > 1440:
+		mbps = 24
+	case height > 1080:
+		mbps = 16
+	case height > 720:
+		mbps = 10
+	}
+	limits := []string{"-maxrate", fmt.Sprintf("%dM", mbps*3/2), "-bufsize", fmt.Sprintf("%dM", mbps*2), "-profile:v", "high"}
+	if goonseshTvToolbox {
+		return append([]string{"-c:v", "h264_videotoolbox", "-b:v", fmt.Sprintf("%dM", mbps), "-allow_sw", "1"}, limits...), maxHeight
+	}
+	return append(append([]string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20"}, limits...), "-sc_threshold", "0"), maxHeight
 }
 
 // goonseshTvCleanPieces removes the pieces the playlist no longer names (ffmpeg leaves some behind

@@ -451,6 +451,9 @@
     $("set-tv-stream").checked = tvStreamOffered && home.tvStream === true;
     $("set-tv-stream-slot").hidden = !tvStreaming;
     if (tvStreaming && $("set-tv-stream-url").value !== home.tvStreamUrl) $("set-tv-stream-url").value = home.tvStreamUrl;
+    // The channel list an IPTV app asks for (goonsesh_tv_stream.go goonseshTvStreamChannelList).
+    const tvPlaylist = tvStreaming ? `${home.tvStreamUrl}/playlist.m3u` : "";
+    if (tvStreaming && $("set-tv-playlist-url").value !== tvPlaylist) $("set-tv-playlist-url").value = tvPlaylist;
     // The channel the stream plays: picked here or on goonsesh (a TV's remote cannot).
     const tvChannels = Array.isArray(home.tvChannels) ? home.tvChannels : [];
     $("set-tv-channel-row").hidden = !tvStreaming || tvChannels.length === 0;
@@ -1433,17 +1436,20 @@
   $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
   $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
   $("set-tv-channel").addEventListener("change", (event) => saveSetting({ tvStreamChannel: event.target.value }));
-  $("set-tv-stream-copy").addEventListener("click", async () => {
-    const url = $("set-tv-stream-url").value;
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch (_) {
-      $("set-tv-stream-url").select();
-      document.execCommand("copy");
-    }
-    text("set-tv-stream-copy", "Copied");
-    setTimeout(() => text("set-tv-stream-copy", "Copy"), 2000);
-  });
+  // The stream's address and the playlist for TV apps, each with its Copy.
+  for (const [field, button] of [["set-tv-stream-url", "set-tv-stream-copy"], ["set-tv-playlist-url", "set-tv-playlist-copy"]]) {
+    $(button).addEventListener("click", async () => {
+      const url = $(field).value;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch (_) {
+        $(field).select();
+        document.execCommand("copy");
+      }
+      text(button, "Copied");
+      setTimeout(() => text(button, "Copy"), 2000);
+    });
+  }
   $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
   $("set-hashes-info").addEventListener("click", (event) => {
     const open = $("set-hashes-more").hidden;
