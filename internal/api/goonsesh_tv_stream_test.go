@@ -101,8 +101,9 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("%d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline></video>`,
-		`<img class="logo" src="/tv/logo.png"`, `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound"} {
+	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline x-webkit-airplay="allow"></video>`,
+		`<img class="logo" src="/tv/logo.png"`, `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound",
+		"webkitShowPlaybackTargetPicker", "remote.prompt", `"/tv/channel"`, "Playing on your TV"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -329,7 +330,8 @@ func TestTheTvPageKnowsWhatIsOn(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &now); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("%d %s %v", rec.Code, rec.Body, err)
 	}
-	if now.Channel != "Everything" || now.Number != 1 || len(now.OnAir) != 2 || now.Now < time.Now().Add(-time.Minute).UnixMilli() {
+	if now.Channel != "Everything" || now.Number != 1 || len(now.OnAir) != 2 || now.Now < time.Now().Add(-time.Minute).UnixMilli() ||
+		!strings.Contains(rec.Body.String(), `"channels":[{"id":"all","name":"Everything"}]`) {
 		t.Fatalf("now: %+v", now)
 	}
 	if other.idleFor(time.Now()) < time.Hour {
@@ -600,5 +602,38 @@ func TestALeftoverTvFfmpegIsEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(goonseshTvPidFile()); !os.IsNotExist(err) {
 		t.Fatalf("the note of it stayed: %v", err)
+	}
+}
+
+// The page's own remote changes the house's channel, and takes JSON only: a form another site's page
+// sends without asking (no CORS) does nothing.
+func TestTheTvPageChangesTheChannel(t *testing.T) {
+	b := goonseshBoard
+	b.mu.Lock()
+	savedChannel, savedPath := b.tvStreamChannel, b.settings
+	b.mu.Unlock()
+	t.Cleanup(func() {
+		b.mu.Lock()
+		b.tvStreamChannel, b.settings = savedChannel, savedPath
+		b.mu.Unlock()
+	})
+	dir := t.TempDir()
+	b.mu.Lock()
+	b.settings, b.tvStreamChannel = filepath.Join(dir, goonseshSettingsFile), "gone"
+	b.mu.Unlock()
+	config.InitializeEmpty().SetConfigFile(filepath.Join(dir, "config.yml"))
+
+	pick := func(contentType string) int {
+		req := httptest.NewRequest(http.MethodPost, "/tv/channel", strings.NewReader(`{"channel":"all"}`))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		goonseshTvStreamPick(rec, req)
+		return rec.Code
+	}
+	if code := pick("text/plain"); code != http.StatusUnsupportedMediaType || b.tvStreamChannelID() != "gone" {
+		t.Fatalf("a form changed the channel: %d", code)
+	}
+	if code := pick("application/json"); code != http.StatusOK || b.tvStreamChannelID() != goonseshTvAllID {
+		t.Fatalf("the page's remote: %d, channel %q", code, b.tvStreamChannelID())
 	}
 }

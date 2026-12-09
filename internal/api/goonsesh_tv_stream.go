@@ -126,6 +126,7 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 		r.Get(goonseshTvStreamPath0+"/logo.png", goonseshTvStreamLogo)
 		r.Get(goonseshTvStreamPath0+"/now", goonseshTvStreamNow)
 		r.Get(goonseshTvStreamPath0+"/playlist.m3u", goonseshTvStreamChannelList)
+		r.Post(goonseshTvStreamPath0+"/channel", goonseshTvStreamPick)
 		r.Get(goonseshTvStreamPath0+"/{segment}", goonseshTvStreamSegment)
 	})
 }
@@ -245,8 +246,16 @@ func goonseshTvStreamPage(repo models.Repository) http.HandlerFunc {
 // mouse: the channel, what is on from when to when, and what comes next, as GoonseshTV on goonsesh.com
 // shows them. No player controls: it is a TV. It starts with sound where the browser lets it, else
 // muted, saying so until the first key or touch, which also asks for full screen (a browser gives
-// that only for one). hls.js first: a browser that says it plays HLS itself may not (Chromium's own failed on the
-// stream, 2026-12-09). A TV's browser can be years old: no newer JavaScript.
+// that only for one). hls.js first: a browser that says it plays HLS itself may not (Chromium's own
+// failed on the stream, 2026-12-09). A TV's browser can be years old: no newer JavaScript.
+//
+// The page is a remote too: the channel's arrows, and on a TV the remote's channel
+// and up and down keys, change the house's channel (POST /tv/channel). And it sends the stream to a
+// TV like YouTube does, where the browser finds one: AirPlay in Safari (which plays the stream
+// itself for it: AirPlay hands the TV the stream's address, not hls.js's pictures), Cast in a browser
+// with the Remote Playback API. The TV then plays the stream itself, one address however often the
+// scene or the channel changes, without the logo and the rest: those are this page's, and in the
+// picture they would mean encoding it again.
 const goonseshTvPageHTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -261,9 +270,11 @@ body.idle{cursor:none}
 video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain;background:#000}
 .logo{position:fixed;top:2.2vh;left:1.6vw;height:3.6vh;min-height:22px;opacity:.35;pointer-events:none}
 .osd{opacity:0;transition:opacity .35s ease;pointer-events:none}
-body.shown .osd{opacity:1}
-.channel{position:fixed;top:7.6vh;left:1.6vw;display:flex;align-items:center;padding:.35rem .8rem .35rem .35rem;border-radius:.7rem;background:rgba(0,0,0,.5);font-weight:800}
+body.shown .osd,body.remote .osd{opacity:1;pointer-events:auto}
+.channel{position:fixed;top:7.6vh;left:1.6vw;display:flex;align-items:center;padding:.35rem .5rem .35rem .35rem;border-radius:.7rem;background:rgba(0,0,0,.5);font-weight:800}
 .number{display:inline-block;min-width:1.6rem;height:1.6rem;line-height:1.6rem;margin-right:.6rem;padding:0 .35rem;box-sizing:border-box;border-radius:.45rem;background:#ED3EF7;text-align:center}
+.name{margin-right:.3rem}
+.pending .name{opacity:.6}
 .info{position:fixed;left:1.6vw;right:1.6vw;bottom:3vh;padding:.8rem 1rem;border-radius:.8rem;background:rgba(0,0,0,.5)}
 .row{display:flex;align-items:baseline}
 .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:1.1rem;font-weight:800}
@@ -271,25 +282,37 @@ body.shown .osd{opacity:1}
 .bar{height:.25rem;margin-top:.55rem;overflow:hidden;border-radius:1rem;background:rgba(255,255,255,.25)}
 .fill{height:100%;width:0;background:#ED3EF7;transition:width 1s linear}
 .next{margin-top:.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem;opacity:.8}
-.sound{position:fixed;top:2.2vh;right:1.6vw;display:none;padding:.45rem .9rem;border-radius:1rem;background:rgba(0,0,0,.6);font-weight:700}
+.tools{position:fixed;top:2.2vh;right:1.6vw;display:flex;align-items:center}
+.sound{display:none;padding:.45rem .9rem;border-radius:1rem;background:rgba(0,0,0,.6);font-weight:700}
 body.muted .sound{display:block}
+button{font:inherit;color:inherit}
+.tool,.step{display:inline-flex;align-items:center;justify-content:center;border:0;background:rgba(0,0,0,.6);cursor:pointer}
+.tool{width:2.4rem;height:2.4rem;margin-left:.6rem;border-radius:50%}
+.step{width:1.6rem;height:1.6rem;margin-left:.2rem;border-radius:.45rem;background:rgba(255,255,255,.12)}
+.tool svg,.step svg{width:58%;height:58%;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tool:focus-visible,.step:focus-visible{outline:2px solid #ED3EF7}
+.away{position:fixed;top:0;left:0;width:100%;height:100%;display:none;align-items:center;justify-content:center;text-align:center;font-size:1.4rem;font-weight:800}
+body.remote .away{display:flex}
+body.remote video{visibility:hidden}
 [hidden]{display:none!important}
 </style>
 </head><body class="shown">
-<video id="tv" playsinline></video>
+<video id="tv" playsinline x-webkit-airplay="allow"></video>
+<div class="away">Playing on your TV</div>
 <img class="logo" src="/tv/logo.png" alt="GoonseshTV">
-<div class="osd channel"><span class="number" id="number"></span><span id="name"></span></div>
+<div class="osd channel" id="channel"><span class="number" id="number"></span><span class="name" id="name"></span><button type="button" class="step" id="down" aria-label="Previous channel" hidden><svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg></button><button type="button" class="step" id="up" aria-label="Next channel" hidden><svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg></button></div>
 <div class="osd info">
 <div class="row"><span class="title" id="title"></span><span class="time" id="time"></span></div>
 <div class="bar" id="bar"><div class="fill" id="fill"></div></div>
 <div class="next" id="next"><span id="nextLead"></span><strong id="nextTitle"></strong></div>
 </div>
-<div class="sound">Tap or press OK for sound</div>
+<div class="tools"><div class="sound">Tap or press OK for sound</div><button type="button" class="osd tool" id="send" hidden aria-label="Play on your TV" title="Play on your TV"><svg viewBox="0 0 24 24" id="airplay" hidden><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"></path><polygon points="12 15 17 21 7 21 12 15"></polygon></svg><svg viewBox="0 0 24 24" id="cast" hidden><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"></path><line x1="2" y1="20" x2="2.01" y2="20"></line></svg></button></div>
 <script src="/tv/hls.js"></script>
 <script>
 (function () {
   var video = document.getElementById("tv"), source = "/tv.m3u8", body = document.body;
-  var onAir = [], channel = { name: "", number: "" }, offset = 0, playing = -1, shownKey = "", hideAt = 0, started = false;
+  var onAir = [], channel = { name: "", number: "" }, channels = [], channelId = "", pending = null;
+  var offset = 0, playing = -1, shownKey = "", hideAt = 0, started = false;
   function el(id) { return document.getElementById(id); }
   function clock(ms) {
     var d = new Date(ms);
@@ -311,8 +334,12 @@ body.muted .sound{display:block}
   }
   function render() {
     var item = current(), on = !!(item && item.title), now = Date.now() + offset;
-    el("number").textContent = item ? item.number : channel.number;
-    el("name").textContent = item ? item.channel : channel.name;
+    if (pending && item && item.channel === pending.name) pending = null;
+    var shown = pending || (item ? { name: item.channel, number: item.number } : channel);
+    el("channel").classList.toggle("pending", !!pending);
+    el("number").textContent = shown.number;
+    el("name").textContent = shown.name;
+    el("up").hidden = el("down").hidden = channels.length < 2;
     el("title").textContent = on ? item.title : item ? "Off the air" : "Tuning in";
     el("time").textContent = on ? clock(item.start) + " to " + clock(item.end) : "";
     el("bar").hidden = !on;
@@ -337,10 +364,28 @@ body.muted .sound{display:block}
         offset = d.now - (asked + Date.now()) / 2;
         onAir = d.onAir || [];
         channel = { name: d.channel || "", number: d.number || "" };
+        channels = d.channels || [];
+        channelId = d.channelId || "";
         render();
       } catch (e) {}
     };
     xhr.send();
+  }
+  // The house's channel, one up or down: the stream changes to it within seconds.
+  function step(by) {
+    if (channels.length < 2) return;
+    var at = 0;
+    for (var i = 0; i < channels.length; i++) if (channels[i].id === (pending ? pending.id : channelId)) at = i;
+    var to = (at + by + channels.length) % channels.length;
+    pending = { id: channels[to].id, name: channels[to].name, number: to + 1 };
+    channelId = pending.id;
+    render();
+    show(6000);
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/tv/channel", true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.onloadend = load;
+    xhr.send(JSON.stringify({ channel: pending.id }));
   }
   function play(sound) {
     video.muted = !sound;
@@ -365,10 +410,26 @@ body.muted .sound{display:block}
     show(5000);
     var key = event.type === "keydown" ? event.keyCode || 0 : -1;
     if (key === 27 || key === 8 || key === 10009 || key === 461) return; // Escape, a TV remote's back
+    if (key === 38 || key === 33 || key === 427) { step(1); return; }   // up, page up, channel up
+    if (key === 40 || key === 34 || key === 428) { step(-1); return; }  // down, page down, channel down
+    if (body.classList.contains("remote")) return;
     if (video.muted) play(true);
     if (key === -1 || key === 13) full();
   }
-  if (window.Hls && window.Hls.isSupported()) {
+  function tool(id, then) {
+    el(id).addEventListener("click", function (event) {
+      event.stopPropagation();
+      show(5000);
+      then();
+    });
+  }
+  tool("up", function () { step(1); });
+  tool("down", function () { step(-1); });
+
+  // Safari: its own player, which AirPlay can send to a TV. Elsewhere hls.js, and Cast through the
+  // Remote Playback API on a second video that only names the stream's address.
+  var airplay = !!window.WebKitPlaybackTargetAvailabilityEvent && video.canPlayType("application/vnd.apple.mpegurl") !== "";
+  if (!airplay && window.Hls && window.Hls.isSupported()) {
     var hls = new window.Hls({ liveSyncDurationCount: 3 });
     hls.loadSource(source);
     hls.attachMedia(video);
@@ -387,6 +448,43 @@ body.muted .sound{display:block}
   } else {
     video.src = source;
   }
+  if (airplay) {
+    el("airplay").hidden = false;
+    video.addEventListener("webkitplaybacktargetavailabilitychanged", function (event) {
+      el("send").hidden = event.availability !== "available";
+    });
+    video.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", function () {
+      body.classList.toggle("remote", !!video.webkitCurrentPlaybackTargetIsWireless);
+      if (video.webkitCurrentPlaybackTargetIsWireless) play(true);
+    });
+    tool("send", function () { video.webkitShowPlaybackTargetPicker(); });
+  } else {
+    var caster = document.createElement("video");
+    if (caster.remote && caster.remote.watchAvailability) {
+      caster.src = location.protocol + "//" + location.host + source;
+      caster.preload = "none";
+      el("cast").hidden = false;
+      try {
+        var watching = caster.remote.watchAvailability(function (available) { el("send").hidden = !available; });
+        if (watching && watching.catch) watching.catch(function () {});
+      } catch (e) {}
+      caster.remote.onconnect = function () {
+        body.classList.add("remote");
+        video.pause();
+        var p = caster.play();
+        if (p && p.catch) p.catch(function () {});
+      };
+      caster.remote.ondisconnect = function () {
+        body.classList.remove("remote");
+        caster.pause();
+        play(!video.muted);
+      };
+      tool("send", function () {
+        var p = caster.remote.prompt();
+        if (p && p.catch) p.catch(function () {});
+      });
+    }
+  }
   video.addEventListener("loadedmetadata", function () {
     if (started) return;
     started = true;
@@ -401,7 +499,7 @@ body.muted .sound{display:block}
       body.classList.remove("shown");
       body.classList.add("idle");
     }
-    if (started && video.paused && video.readyState > 2) play(!video.muted);
+    if (started && video.paused && video.readyState > 2 && !body.classList.contains("remote")) play(!video.muted);
     render();
   }, 1000);
   setInterval(load, 5000);
@@ -469,10 +567,26 @@ func goonseshTvStreamNow(w http.ResponseWriter, r *http.Request) {
 	if live != nil {
 		onAir = live.onAirNow()
 	}
+	names := make([]map[string]string, 0, len(channels))
+	for _, ch := range channels {
+		names = append(names, map[string]string{"id": ch.ID, "name": ch.Name})
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{
-		"now": time.Now().UnixMilli(), "channel": channel.Name, "number": goonseshTvChannelNumber(channels, channel.ID), "onAir": onAir,
+		"now": time.Now().UnixMilli(), "channel": channel.Name, "channelId": channel.ID,
+		"number": goonseshTvChannelNumber(channels, channel.ID), "channels": names, "onAir": onAir,
 	})
+}
+
+// goonseshTvStreamPick: POST /tv/channel {"channel": "<id>"}, the page's own remote (its arrows, a
+// TV remote's channel keys). The home network only, like the stream. JSON only: another site's page
+// in a browser at home cannot send that without asking first (CORS), and it is not asked.
+func goonseshTvStreamPick(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeGoonseshJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "json only"})
+		return
+	}
+	goonseshTvPickChannel(w, r)
 }
 
 // goonseshTvStreamPlaylist answers the live playlist, its pieces at absolute paths. The first
@@ -493,6 +607,8 @@ func goonseshTvStreamPlaylist(repo models.Repository) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-cache, no-store")
+		// A TV's Cast player is a page of its own (Google's): it reads the stream across origins.
+		w.Header().Set("Access-Control-Allow-Origin", "*")
 		_, _ = w.Write([]byte(goonseshTvAbsoluteList(list, goonseshTvStreamPath0+"/")))
 	}
 }
@@ -544,6 +660,7 @@ func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
