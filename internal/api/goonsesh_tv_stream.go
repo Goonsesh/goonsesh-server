@@ -39,9 +39,12 @@ import (
 // GoonseshTV's logo and what is on now and next; a player (VLC, a TV's own) the live HLS, also at
 // /tv.m3u8; a TV app that asks for a channel list (an IPTV app) /tv/playlist.m3u.
 //
-// What plays there is one channel, the house's: picked in this app's window or with goonsesh on a
-// phone or a computer (POST /goonsesh/api/tv/stream), since a TV's remote cannot. It shows what that
-// channel's plan for the day has on (goonsesh_tv.go), the same as the guide on goonsesh.com.
+// Every device plays a stream of its own, on its own channel (two TVs can play
+// different channels at once): switched on the page itself (its arrows, a TV remote's channel keys) or
+// with goonsesh on a phone or a computer, each device in its own remote (POST
+// /goonsesh/api/tv/stream with its address). A device new to it starts on the channel picked last,
+// here or in this app's window. Each shows what its channel's plan for the day has on
+// (goonsesh_tv.go), the same as the guide on goonsesh.com.
 //
 // A direct stream: a scene whose picture a TV plays as it is (H.264, 8 bit) leaves
 // as it is, copied and not encoded again, in the file's own size and quality, and the computer does
@@ -50,9 +53,9 @@ import (
 // in the picture: in the picture it would mean encoding every scene again.
 //
 // The home network only (goonseshLocalOnly) and never through the relay: it costs goonsesh nothing.
-// Nothing is open while the switch is off. It plays while a device watches: the first request starts
-// ffmpeg at the plan's scene and place now, and it stops a little after the last device asked for
-// more.
+// Nothing is open while the switch is off. A device's stream plays while it watches: its first
+// request starts ffmpeg at the plan's scene and place now, and it stops a little after the device
+// last asked for more. A scene a TV plays as it is is copied, so a second TV costs next to nothing.
 
 const (
 	goonseshTvStreamPath0    = "/tv"
@@ -103,6 +106,12 @@ var goonseshTvLogo []byte
 //go:embed goonsesh_tv_hls.js
 var goonseshTvHlsJS []byte
 
+// GoonseshTV's TV, square: the page's tab icon and the channels' logo in a TV app (the whole
+// logo looked untidy in a tab).
+//
+//go:embed goonsesh_tv_icon.png
+var goonseshTvIcon []byte
+
 // goonseshTvStreamPath: a path of the stream, which the goonsesh routes answer (not Stash's).
 func goonseshTvStreamPath(path string) bool {
 	return path == goonseshTvStreamPath0 || path == goonseshTvStreamPath0+".m3u8" || strings.HasPrefix(path, goonseshTvStreamPath0+"/")
@@ -131,6 +140,7 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 		r.Options(goonseshTvStreamPath0+"/{segment}", goonseshTvStreamPreflight)
 		r.Get(goonseshTvStreamPath0+"/hls.js", goonseshTvStreamScript)
 		r.Get(goonseshTvStreamPath0+"/logo.png", goonseshTvStreamLogo)
+		r.Get(goonseshTvStreamPath0+"/icon.png", goonseshTvStreamIcon)
 		r.Get(goonseshTvStreamPath0+"/now", goonseshTvStreamNow)
 		r.Get(goonseshTvStreamPath0+"/playlist.m3u", goonseshTvStreamChannelList)
 		r.Post(goonseshTvStreamPath0+"/channel", goonseshTvStreamPick)
@@ -157,10 +167,14 @@ func goonseshTvLockedChannels() ([]goonseshTvChannel, error) {
 	return goonseshTvChannels()
 }
 
-// goonseshTvStreamChannel is the house's channel: the one picked, "everything" where none was or
-// the one picked is gone.
+// goonseshTvStreamChannel is the channel a device new to the stream starts on: the one picked last,
+// "everything" where none was or the one picked is gone.
 func goonseshTvStreamChannel(channels []goonseshTvChannel) goonseshTvChannel {
-	want := goonseshBoard.tvStreamChannelID()
+	return goonseshTvChannelFor(channels, goonseshBoard.tvStreamChannelID())
+}
+
+// goonseshTvChannelFor is the channel `want`, the first one where it is gone.
+func goonseshTvChannelFor(channels []goonseshTvChannel, want string) goonseshTvChannel {
 	for _, ch := range channels {
 		if ch.ID == want {
 			return ch
@@ -183,22 +197,22 @@ func goonseshTvChannelNumber(channels []goonseshTvChannel, id string) int {
 }
 
 // goonseshTvStreamState is the stream as goonsesh.com and this app's window show it: on or off, its
-// address, the house's channel, and the devices watching it now, each with what it gets.
+// address, the channel a new device starts on, and the devices watching now, each with its channel
+// and what it gets.
 func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) map[string]any {
-	var onAir []goonseshTvOnAir
-	goonseshTvHouse.mu.Lock()
-	live := goonseshTvHouse.live
-	goonseshTvHouse.mu.Unlock()
-	if live != nil {
-		onAir = live.onAirNow()
-	}
 	now := time.Now()
-	watching := goonseshTvViewers.watching(now, onAir)
+	watching := goonseshTvViewers.watching(now, func(where string) []goonseshTvOnAir {
+		if live := goonseshTvHouse.playing(where); live != nil {
+			return live.onAirNow()
+		}
+		return nil
+	})
 	pages := goonseshTvPages.states(now)
 	for i := range watching {
 		if page, ok := pages[watching[i].Where]; ok {
 			watching[i].Remote = &page
 		}
+		watching[i].ChannelID = goonseshTvChannelFor(channels, goonseshTvHouse.channelOf(watching[i].Where)).ID
 	}
 	return map[string]any{
 		"on":       goonseshBoard.tvStreamEnabled(),
@@ -242,17 +256,27 @@ func goonseshTvStreamStatus(w http.ResponseWriter, r *http.Request) {
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"stream": goonseshTvStreamState(goonsesh.Current(), channels)})
 }
 
-// goonseshTvPickChannel: POST /goonsesh/api/tv/stream {"channel": "<id>"}, the remote control:
-// goonsesh on a phone or a computer, through the relay as well. It changes what the house's stream
-// plays; nothing of the stream itself leaves the house.
+// goonseshTvPickChannel: POST /goonsesh/api/tv/stream {"channel": "<id>", "address"?}, the remote
+// control: goonsesh on a phone or a computer, through the relay as well. With a device's address it
+// changes what that device plays; it is also the channel a device new to the stream starts on (the
+// one picked last). Nothing of the stream itself leaves the house.
 func goonseshTvPickChannel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Channel string `json:"channel"`
+		Address string `json:"address"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
+	goonseshTvPick(w, in.Address, in.Channel, true)
+}
+
+// goonseshTvPick puts channel `id` on the device at `address` ("": none, only the channel a new one
+// starts on); `tell`: its page shows the change at once (goonsesh's remote; the page's own arrows
+// show it already).
+func goonseshTvPick(w http.ResponseWriter, address, id string, tell bool) {
+	in := struct{ Channel string }{id}
 	channels, err := goonseshTvLockedChannels()
 	if err != nil {
 		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -266,6 +290,9 @@ func goonseshTvPickChannel(w http.ResponseWriter, r *http.Request) {
 		writeGoonseshJSON(w, http.StatusNotFound, map[string]string{"error": "no such channel"})
 		return
 	}
+	if address != "" && goonseshTvHouse.setChannel(address, in.Channel) && tell {
+		goonseshTvPages.send(address, goonseshTvCommand{Channel: in.Channel}, time.Now())
+	}
 	if err := goonseshTvSetStreamChannel(in.Channel); err != nil {
 		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -273,16 +300,10 @@ func goonseshTvPickChannel(w http.ResponseWriter, r *http.Request) {
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"stream": goonseshTvStreamState(goonsesh.Current(), channels)})
 }
 
-// goonseshTvSetStreamChannel keeps the house's channel, and a stream playing switches to it.
+// goonseshTvSetStreamChannel keeps the channel a device new to the stream starts on (this app's
+// window picks it too). The devices watching keep theirs.
 func goonseshTvSetStreamChannel(id string) error {
-	changed := goonseshBoard.tvStreamChannelID() != id
-	if err := goonseshBoard.setTVStreamChannel(id); err != nil {
-		return err
-	}
-	if changed {
-		goonseshTvHouse.switchChannel()
-	}
-	return nil
+	return goonseshBoard.setTVStreamChannel(id)
 }
 
 // goonseshTvStreamPage answers /tv: a browser gets a page that plays the stream, anything else (a
@@ -321,14 +342,16 @@ const goonseshTvPageHTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#000000">
 <title>GoonseshTV</title>
-<link rel="icon" href="/tv/logo.png">
+<link rel="icon" href="/tv/icon.png">
+<link rel="apple-touch-icon" href="/tv/icon.png">
 <style>
 html{font-size:2.2vh}
 @media (max-height:640px){html{font-size:14px}}
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 body.idle{cursor:none}
 video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain}
-.logo{position:fixed;top:2.2vh;left:1.6vw;height:3.6vh;min-height:22px;opacity:.35;pointer-events:none}
+.logo{position:fixed;top:2.2vh;left:1.6vw;height:3.6vh;min-height:22px;opacity:.35;transition:opacity .35s ease;pointer-events:none}
+body.shown .logo,body.remote .logo{opacity:1}
 .osd{opacity:0;transition:opacity .35s ease;pointer-events:none}
 body.shown .osd,body.remote .osd{opacity:1;pointer-events:auto}
 .channel{position:fixed;top:7.6vh;left:1.6vw;display:flex;align-items:center;padding:.35rem .5rem .35rem .35rem;border-radius:.7rem;background:rgba(0,0,0,.5);font-weight:800}
@@ -467,7 +490,7 @@ body.trouble .problem{display:block}
     };
     xhr.send();
   }
-  // The house's channel, one up or down: the stream changes to it within seconds.
+  // This device's channel, one up or down: its stream changes to it within seconds.
   function step(by) {
     if (channels.length < 2) return;
     var at = 0;
@@ -740,6 +763,17 @@ body.trouble .problem{display:block}
       location.reload();
       return;
     }
+    if (c.channel) {
+      // Switched with goonsesh: the new channel on screen now, what it has on once it plays.
+      for (var i = 0; i < channels.length; i++) {
+        if (channels[i].id === c.channel) pending = { id: c.channel, name: channels[i].name, number: i + 1 };
+      }
+      channelId = c.channel;
+      render();
+      show(6000);
+      load();
+      setTimeout(load, 3000);
+    }
     if (typeof c.volume === "number") {
       video.volume = Math.max(0, Math.min(1, c.volume));
       toast("Volume " + Math.round(video.volume * 100));
@@ -780,6 +814,12 @@ func goonseshTvStreamLogo(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(goonseshTvLogo)
 }
 
+func goonseshTvStreamIcon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(goonseshTvIcon)
+}
+
 // goonseshTvStreamChannelList is what a TV app that asks for a channel list gets (an IPTV app:
 // TiviMate, OTT Navigator, Kodi's IPTV client): GoonseshTV as its one channel, with its logo. The
 // stream's own playlist is no such list: an app reading it as one finds its pieces as channels.
@@ -791,7 +831,7 @@ func goonseshTvStreamChannelList(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1 tvg-id=\"goonseshtv\" tvg-name=\"GoonseshTV\" tvg-logo=\"%[1]s/tv/logo.png\" group-title=\"GoonseshTV\",GoonseshTV\n%[1]s/tv.m3u8\n", base)
+	_, _ = fmt.Fprintf(w, "#EXTM3U\n#EXTINF:-1 tvg-id=\"goonseshtv\" tvg-name=\"GoonseshTV\" tvg-logo=\"%[1]s/tv/icon.png\" group-title=\"GoonseshTV\",GoonseshTV\n%[1]s/tv.m3u8\n", base)
 }
 
 // goonseshTvOnAir is what one piece of the stream shows, from its first segment on: the page knows
@@ -810,7 +850,7 @@ type goonseshTvOnAir struct {
 	NextStart int64  `json:"nextStart,omitempty"`
 }
 
-// goonseshTvStreamNow is what the page shows: the house's channel, and what the pieces the stream
+// goonseshTvStreamNow is what the page shows: its device's channel, and what the pieces its stream
 // played lately have on. Asking does not keep the stream playing.
 func goonseshTvStreamNow(w http.ResponseWriter, r *http.Request) {
 	channels, err := goonseshTvLockedChannels()
@@ -818,12 +858,10 @@ func goonseshTvStreamNow(w http.ResponseWriter, r *http.Request) {
 		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	channel := goonseshTvStreamChannel(channels)
+	device := goonseshTvRequestAddress(r)
+	channel := goonseshTvChannelFor(channels, goonseshTvHouse.channelOf(device))
 	onAir := []goonseshTvOnAir{}
-	goonseshTvHouse.mu.Lock()
-	live := goonseshTvHouse.live
-	goonseshTvHouse.mu.Unlock()
-	if live != nil {
+	if live := goonseshTvHouse.playing(device); live != nil {
 		onAir = live.onAirNow()
 	}
 	names := make([]map[string]string, 0, len(channels))
@@ -838,21 +876,29 @@ func goonseshTvStreamNow(w http.ResponseWriter, r *http.Request) {
 }
 
 // goonseshTvStreamPick: POST /tv/channel {"channel": "<id>"}, the page's own remote (its arrows, a
-// TV remote's channel keys). The home network only, like the stream. JSON only: another site's page
-// in a browser at home cannot send that without asking first (CORS), and it is not asked.
+// TV remote's channel keys): its own device's channel. The home network only, like the stream. JSON
+// only: another site's page in a browser at home cannot send that without asking first (CORS), and
+// it is not asked.
 func goonseshTvStreamPick(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		writeGoonseshJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "json only"})
 		return
 	}
-	goonseshTvPickChannel(w, r)
+	var in struct {
+		Channel string `json:"channel"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	goonseshTvPick(w, goonseshTvRequestAddress(r), in.Channel, false)
 }
 
-// goonseshTvStreamPlaylist answers the live playlist, its pieces at absolute paths. The first
-// device to ask starts the stream and waits for its first pieces.
+// goonseshTvStreamPlaylist answers a device's live playlist, its pieces at absolute paths. A
+// device's first ask starts its stream and waits for its first pieces.
 func goonseshTvStreamPlaylist(repo models.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		live, err := goonseshTvHouse.tuneIn(func(ctx context.Context, live *goonseshTvStream) {
+		live, err := goonseshTvHouse.tuneIn(goonseshTvRequestAddress(r), func(ctx context.Context, live *goonseshTvStream) {
 			goonseshTvPlay(ctx, repo, live)
 		})
 		if err != nil {
@@ -902,7 +948,7 @@ func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	live := goonseshTvHouse.asked()
+	live := goonseshTvHouse.asked(goonseshTvRequestAddress(r))
 	if live == nil {
 		http.NotFound(w, r)
 		return
@@ -942,10 +988,11 @@ const (
 )
 
 type goonseshTvCommand struct {
-	Seq    int      `json:"seq"`
-	Volume *float64 `json:"volume,omitempty"`
-	Muted  *bool    `json:"muted,omitempty"`
-	Reload bool     `json:"reload,omitempty"`
+	Seq     int      `json:"seq"`
+	Channel string   `json:"channel,omitempty"` // switched with goonsesh: the page shows it at once
+	Volume  *float64 `json:"volume,omitempty"`
+	Muted   *bool    `json:"muted,omitempty"`
+	Reload  bool     `json:"reload,omitempty"`
 }
 
 // goonseshTvPageState is how a device's page is, as goonsesh's remote shows it.
@@ -1183,6 +1230,8 @@ type goonseshTvViewer struct {
 	Here  bool             `json:"here,omitempty"` // this computer itself
 	Since int64            `json:"since"`          // unix ms
 	OnAir *goonseshTvOnAir `json:"onAir,omitempty"`
+	// Its channel (each device has its own).
+	ChannelID string `json:"channelId,omitempty"`
 	// The page on it (/tv): what goonsesh's remote can change there. None: a player of its own.
 	Remote *goonseshTvPageState `json:"remote,omitempty"`
 
@@ -1200,13 +1249,7 @@ var goonseshTvViewers = &goonseshTvAudience{viewers: map[string]*goonseshTvViewe
 
 // saw notes a request of the stream; seg is the piece asked for, -1 for the playlist.
 func (a *goonseshTvAudience) saw(r *http.Request, seg int, now time.Time) {
-	where := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(where); err == nil {
-		where = host
-	}
-	if ip, err := getRequestIPFromCtx(r.Context()); err == nil && ip != nil {
-		where = ip.String()
-	}
+	where := goonseshTvRequestAddress(r)
 	name, rank := goonseshTvDeviceName(r.UserAgent())
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1224,8 +1267,8 @@ func (a *goonseshTvAudience) saw(r *http.Request, seg int, now time.Time) {
 	v.seen = now
 }
 
-// watching is who watches now, the longest first, each with what it gets of `onAir`.
-func (a *goonseshTvAudience) watching(now time.Time, onAir []goonseshTvOnAir) []goonseshTvViewer {
+// watching is who watches now, the longest first, each with what it gets of its stream's `onAirOf`.
+func (a *goonseshTvAudience) watching(now time.Time, onAirOf func(where string) []goonseshTvOnAir) []goonseshTvViewer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := []goonseshTvViewer{}
@@ -1237,6 +1280,10 @@ func (a *goonseshTvAudience) watching(now time.Time, onAir []goonseshTvOnAir) []
 		seen := *v
 		ip := net.ParseIP(v.Where)
 		seen.Here = ip != nil && ip.IsLoopback()
+		var onAir []goonseshTvOnAir
+		if onAirOf != nil {
+			onAir = onAirOf(v.Where)
+		}
 		for i := range onAir {
 			if onAir[i].Seg <= v.seg || (v.seg < 0 && i == len(onAir)-1) {
 				item := onAir[i]
@@ -1332,17 +1379,27 @@ func goonseshTvDeviceName(agent string) (string, int) {
 	return browser + " on " + device, 1
 }
 
-// The stream playing now.
+// The streams playing now: one per device, each on its device's channel.
 
 type goonseshTvStream struct {
+	device   string // the address of the device it plays for
+	house    *goonseshTvHouseBoard
 	dir      string
 	cancel   context.CancelFunc
 	done     chan struct{}
-	switched chan struct{} // the house's channel changed
+	switched chan struct{} // its device's channel changed
 	onAir    []goonseshTvOnAir
 
 	mu    sync.Mutex
 	asked time.Time
+}
+
+// channelID is the channel the stream plays: its device's.
+func (c *goonseshTvStream) channelID() string {
+	if c.house == nil {
+		return goonseshBoard.tvStreamChannelID()
+	}
+	return c.house.channelOf(c.device)
 }
 
 func (c *goonseshTvStream) touch() {
@@ -1402,35 +1459,54 @@ func (c *goonseshTvStream) waitForList(ctx context.Context, pieces int, limit ti
 }
 
 type goonseshTvHouseBoard struct {
-	mu   sync.Mutex
-	live *goonseshTvStream
-	dir  func() string
+	mu      sync.Mutex
+	streams map[string]*goonseshTvStream // by device
+	// Each device's channel while the app runs; one not in it starts on the one picked last.
+	channels map[string]string
+	dir      func() string // the folder the devices' streams are in, each in its own
 }
 
 var goonseshTvHouse = &goonseshTvHouseBoard{dir: func() string { return filepath.Join(goonseshTvDir(), "live") }}
 
-// tuneIn is the stream playing, started by `play` if it is not.
-func (b *goonseshTvHouseBoard) tuneIn(play func(context.Context, *goonseshTvStream)) (*goonseshTvStream, error) {
+// goonseshTvDeviceFolder is a device's address as a folder's name.
+func goonseshTvDeviceFolder(device string) string {
+	name := strings.Map(func(r rune) rune {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return r
+		}
+		return '-'
+	}, device)
+	if strings.Trim(name, "-") == "" {
+		return "device"
+	}
+	return name
+}
+
+// tuneIn is the device's stream playing, started by `play` if it is not.
+func (b *goonseshTvHouseBoard) tuneIn(device string, play func(context.Context, *goonseshTvStream)) (*goonseshTvStream, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.live != nil {
-		b.live.touch()
-		return b.live, nil
+	if b.streams == nil {
+		b.streams = map[string]*goonseshTvStream{}
 	}
-	dir := b.dir()
+	if live := b.streams[device]; live != nil {
+		live.touch()
+		return live, nil
+	}
+	dir := filepath.Join(b.dir(), goonseshTvDeviceFolder(device))
 	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	live := &goonseshTvStream{dir: dir, cancel: cancel, done: make(chan struct{}), switched: make(chan struct{}, 1), asked: time.Now()}
-	b.live = live
+	live := &goonseshTvStream{device: device, house: b, dir: dir, cancel: cancel, done: make(chan struct{}), switched: make(chan struct{}, 1), asked: time.Now()}
+	b.streams[device] = live
 	go func() {
 		defer func() {
 			cancel()
 			b.mu.Lock()
-			if b.live == live {
-				b.live = nil
+			if b.streams[device] == live {
+				delete(b.streams, device)
 			}
 			b.mu.Unlock()
 			_ = os.RemoveAll(dir)
@@ -1442,14 +1518,32 @@ func (b *goonseshTvHouseBoard) tuneIn(play func(context.Context, *goonseshTvStre
 	return live, nil
 }
 
-// asked is the stream playing (nil if it is not), noted as watched.
-func (b *goonseshTvHouseBoard) asked() *goonseshTvStream {
+// asked is the device's stream playing (nil if it is not), noted as watched.
+func (b *goonseshTvHouseBoard) asked(device string) *goonseshTvStream {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.live != nil {
-		b.live.touch()
+	live := b.streams[device]
+	if live != nil {
+		live.touch()
 	}
-	return b.live
+	return live
+}
+
+// playing is the device's stream playing (nil if it is not), not noted as watched.
+func (b *goonseshTvHouseBoard) playing(device string) *goonseshTvStream {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.streams[device]
+}
+
+func (b *goonseshTvHouseBoard) all() []*goonseshTvStream {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]*goonseshTvStream, 0, len(b.streams))
+	for _, live := range b.streams {
+		out = append(out, live)
+	}
+	return out
 }
 
 func (b *goonseshTvHouseBoard) stopWhenIdle(ctx context.Context, live *goonseshTvStream) {
@@ -1468,21 +1562,42 @@ func (b *goonseshTvHouseBoard) stopWhenIdle(ctx context.Context, live *goonseshT
 	}
 }
 
-// stop ends the stream (the switch went off).
+// stop ends every stream (the switch went off).
 func (b *goonseshTvHouseBoard) stop() {
-	b.mu.Lock()
-	live := b.live
-	b.mu.Unlock()
-	if live != nil {
+	for _, live := range b.all() {
 		live.cancel()
 	}
 }
 
-// switchChannel tells the stream playing that the house's channel changed.
-func (b *goonseshTvHouseBoard) switchChannel() {
+// channelOf is the device's channel: its own, else the one picked last.
+func (b *goonseshTvHouseBoard) channelOf(device string) string {
 	b.mu.Lock()
-	live := b.live
+	id, ok := b.channels[device]
 	b.mu.Unlock()
+	if ok {
+		return id
+	}
+	return goonseshBoard.tvStreamChannelID()
+}
+
+// setChannel puts channel `id` on the device; its stream, playing, switches to it. False: it was on.
+func (b *goonseshTvHouseBoard) setChannel(device, id string) bool {
+	changed := b.channelOf(device) != id
+	b.mu.Lock()
+	if b.channels == nil {
+		b.channels = map[string]string{}
+	}
+	b.channels[device] = id
+	b.mu.Unlock()
+	if changed {
+		b.switchChannel(device)
+	}
+	return changed
+}
+
+// switchChannel tells the device's stream playing that its channel changed.
+func (b *goonseshTvHouseBoard) switchChannel(device string) {
+	live := b.playing(device)
 	if live == nil {
 		return
 	}
@@ -1559,18 +1674,20 @@ func goonseshTvSlotFrom(slots []goonseshTvSlot, at int64) *goonseshTvSlot {
 	return nil
 }
 
-// goonseshTvPieceAt is what the house's channel has on at `at`, and that channel.
-func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time, broken map[int]bool) (goonseshTvPiece, string, error) {
+// goonseshTvPieceAt is what channel `want` has on at `at`, and that channel (the first where it is
+// gone).
+func goonseshTvPieceAt(ctx context.Context, repo models.Repository, at time.Time, broken map[int]bool, want string) (goonseshTvPiece, string, error) {
 	var piece goonseshTvPiece
 	var channel goonseshTvChannel
 	err := txn.WithReadTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
 		goonseshTvMu.Lock()
+		goonseshTvSeedChannels(ctx, repo)
 		// The day's plan is asked with every channel: one asked alone would drop the others from it.
 		channels, err := goonseshTvChannels()
 		var plan *goonseshTvPlan
 		number := 1
 		if err == nil {
-			channel = goonseshTvStreamChannel(channels)
+			channel = goonseshTvChannelFor(channels, want)
 			number = goonseshTvChannelNumber(channels, channel.ID)
 			plan, err = goonseshTvPlanFor(ctx, repo, channels, at)
 		}
@@ -1731,9 +1848,9 @@ func goonseshTvNextSegment(dir string) int {
 	return next
 }
 
-// goonseshTvPlay runs the stream until it is stopped: piece after piece, along the plan of the
-// house's channel. A change of channel ends the piece playing, and the new channel starts where its
-// plan is now.
+// goonseshTvPlay runs a device's stream until it is stopped: piece after piece, along the plan of
+// its channel. A change of channel ends the piece playing, and the new channel starts where its plan
+// is now.
 func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshTvStream) {
 	// A Mac does not fall asleep under a TV (macOS's own caffeinate, ended with the stream).
 	if runtime.GOOS == "darwin" {
@@ -1743,11 +1860,13 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 		}
 	}
 	// An ffmpeg of an app that ended without stopping it (a crash, a forced quit) would still write
-	// here: it goes, and what it wrote with it.
-	if goonseshTvKillLeftover() {
-		_ = os.RemoveAll(live.dir)
-		_ = os.MkdirAll(live.dir, 0o700)
-	}
+	// here: it goes, once a run, and what it wrote with it.
+	goonseshTvLeftovers.Do(func() {
+		if goonseshTvKillLeftover() {
+			_ = os.RemoveAll(live.dir)
+			_ = os.MkdirAll(live.dir, 0o700)
+		}
+	})
 	broken := map[int]bool{}
 	streamAt := time.Now()
 	var emitted time.Duration // what the playlist holds so far: the next piece's timestamps go on from it
@@ -1772,7 +1891,7 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 			case <-time.After(ahead - goonseshTvAheadMax/2):
 			}
 		}
-		piece, channelID, err := goonseshTvPieceAt(ctx, repo, streamAt, broken)
+		piece, channelID, err := goonseshTvPieceAt(ctx, repo, streamAt, broken, live.channelID())
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warnf("[goonsesh] GoonseshTV: %v", err)
@@ -1823,9 +1942,9 @@ func goonseshTvPlay(ctx context.Context, repo models.Repository, live *goonseshT
 		started := time.Now()
 		err = cmd.Start()
 		if err == nil {
-			goonseshTvKeepPid(cmd.Process.Pid)
+			goonseshTvKeepPid(live.device, cmd.Process.Pid)
 			err = cmd.Wait()
-			goonseshTvKeepPid(0)
+			goonseshTvKeepPid(live.device, 0)
 		}
 		close(finished)
 		endPiece()
@@ -1862,43 +1981,58 @@ func BeforeQuit() {
 	goonseshTvShutdown()
 }
 
-// goonseshTvShutdown stops the stream before the app goes: its ffmpeg would play on without it.
+// goonseshTvShutdown stops the streams before the app goes: their ffmpeg would play on without it.
 func goonseshTvShutdown() {
-	goonseshTvHouse.mu.Lock()
-	live := goonseshTvHouse.live
-	goonseshTvHouse.mu.Unlock()
-	if live == nil {
-		return
+	streams := goonseshTvHouse.all()
+	for _, live := range streams {
+		live.cancel()
 	}
-	live.cancel()
-	select {
-	case <-live.done:
-	case <-time.After(5 * time.Second):
+	deadline := time.After(5 * time.Second)
+	for _, live := range streams {
+		select {
+		case <-live.done:
+		case <-deadline:
+			return
+		}
 	}
 }
 
-func goonseshTvPidFile() string {
-	return filepath.Join(goonseshTvDir(), "ffmpeg.pid")
+// goonseshTvPidFile notes the ffmpeg writing a device's stream.
+func goonseshTvPidFile(device string) string {
+	return filepath.Join(goonseshTvDir(), "ffmpeg-"+goonseshTvDeviceFolder(device)+".pid")
 }
 
-// goonseshTvKeepPid notes the ffmpeg writing the stream (0: none), for goonseshTvKillLeftover.
-func goonseshTvKeepPid(pid int) {
+// goonseshTvKeepPid notes the ffmpeg writing a device's stream (0: none), for goonseshTvKillLeftover.
+func goonseshTvKeepPid(device string, pid int) {
 	if pid == 0 {
-		_ = os.Remove(goonseshTvPidFile())
+		_ = os.Remove(goonseshTvPidFile(device))
 		return
 	}
-	_ = os.WriteFile(goonseshTvPidFile(), []byte(strconv.Itoa(pid)), 0o600)
+	_ = os.WriteFile(goonseshTvPidFile(device), []byte(strconv.Itoa(pid)), 0o600)
 }
 
-// goonseshTvKillLeftover ends an ffmpeg a previous run of the app left writing the stream, and says
-// whether there was one. Only if the process with that number is still that ffmpeg: its command
-// names this stream's folder.
+var goonseshTvLeftovers sync.Once
+
+// goonseshTvKillLeftover ends the ffmpegs a previous run of the app left writing streams, and says
+// whether there was one. Only a process with a noted number that is still such an ffmpeg: its
+// command names the streams' folder.
 func goonseshTvKillLeftover() bool {
-	raw, err := os.ReadFile(goonseshTvPidFile())
+	notes, _ := filepath.Glob(filepath.Join(goonseshTvDir(), "ffmpeg*.pid"))
+	killed := false
+	for _, note := range notes {
+		if goonseshTvKillNoted(note) {
+			killed = true
+		}
+	}
+	return killed
+}
+
+func goonseshTvKillNoted(note string) bool {
+	raw, err := os.ReadFile(note)
 	if err != nil {
 		return false
 	}
-	_ = os.Remove(goonseshTvPidFile())
+	_ = os.Remove(note)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 1 || pid == os.Getpid() || runtime.GOOS == "windows" {
 		return false

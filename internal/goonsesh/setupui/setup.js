@@ -454,7 +454,7 @@
     // The channel list an IPTV app asks for (goonsesh_tv_stream.go goonseshTvStreamChannelList).
     const tvPlaylist = tvStreaming ? `${home.tvStreamUrl}/playlist.m3u` : "";
     if (tvStreaming && $("set-tv-playlist-url").value !== tvPlaylist) $("set-tv-playlist-url").value = tvPlaylist;
-    // The channel the stream plays: picked here or on goonsesh (a TV's remote cannot).
+    // The channel a TV new to the stream starts on; each TV switches its own on goonsesh.
     const tvChannels = Array.isArray(home.tvChannels) ? home.tvChannels : [];
     $("set-tv-channel-row").hidden = !tvStreaming || tvChannels.length === 0;
     const channelSelect = $("set-tv-channel");
