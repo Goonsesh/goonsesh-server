@@ -206,6 +206,22 @@ func (l *coverLibrary) mark(sceneID int) string {
 	return mark
 }
 
+func (l *coverLibrary) coverBy(sceneID int) string {
+	l.t.Helper()
+	by := ""
+	if err := txn.WithReadTxn(context.Background(), l.repo.TxnManager, func(ctx context.Context) error {
+		scene, err := l.repo.Scene.Find(ctx, sceneID)
+		if err != nil {
+			return err
+		}
+		by = goonseshSceneCoverBy(ctx, l.repo, scene)
+		return nil
+	}); err != nil {
+		l.t.Fatal(err)
+	}
+	return by
+}
+
 func (l *coverLibrary) coverWidth(sceneID int) int {
 	l.t.Helper()
 	width := 0
@@ -250,7 +266,21 @@ func TestGoonseshAutoCovers(t *testing.T) {
 	// No photo set.
 	alone := lib.scene(1920)
 
+	if got := lib.coverBy(video); got != "" {
+		t.Errorf("the scan's frame: coverBy %q, want none", got)
+	}
+
 	lib.run()
+
+	// Who set each cover, as a copy into the cloud asks it (goonseshSceneDetail.CoverBy).
+	for _, want := range []struct {
+		scene int
+		by    string
+	}{{video, "photo"}, {owners, goonseshCoverByMember}, {chosen, goonseshCoverByMember}, {upright, ""}, {alone, ""}} {
+		if got := lib.coverBy(want.scene); got != want.by {
+			t.Errorf("scene %d: coverBy %q, want %q", want.scene, got, want.by)
+		}
+	}
 
 	if got := lib.coverWidth(video); got != 1400 {
 		t.Errorf("video: cover %d wide, want the last third's landscape photo (1400)", got)

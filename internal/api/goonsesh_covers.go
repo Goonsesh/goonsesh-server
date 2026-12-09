@@ -96,6 +96,25 @@ func goonseshCoverSettled(mark string) bool {
 	return mark == goonseshCoverByMember || strings.HasPrefix(mark, goonseshCoverPhoto)
 }
 
+// goonseshSceneCoverBy says who gave a scene its cover: "member", "photo", or "" for the scan's own
+// frame (a cover from before the mark, at another size than the video, counts as the owner's).
+func goonseshSceneCoverBy(ctx context.Context, repo models.Repository, scene *models.Scene) string {
+	fields, err := repo.Scene.GetCustomFields(ctx, scene.ID)
+	if err != nil {
+		return ""
+	}
+	mark := goonseshCoverMark(fields)
+	switch {
+	case mark == goonseshCoverByMember:
+		return goonseshCoverByMember
+	case strings.HasPrefix(mark, goonseshCoverPhoto):
+		return "photo"
+	case mark == "" && goonseshCoverIsOwners(ctx, repo, scene):
+		return goonseshCoverByMember
+	}
+	return ""
+}
+
 // goonseshSceneCoverIsMembers remembers that the owner chose this scene's cover.
 func goonseshSceneCoverIsMembers(ctx context.Context, repo models.Repository, sceneID int) error {
 	return repo.Scene.SetCustomFields(ctx, sceneID, models.CustomFieldsInput{
