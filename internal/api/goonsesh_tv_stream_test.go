@@ -104,7 +104,7 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("%d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline></video>`,
+	for _, want := range []string{`source = "/tv.m3u8"`, `tuned = source + "?from=" + from`, `video.src = tuned`, `hls.loadSource(tuned)`, `location.reload()`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline></video>`,
 		`<img class="logo" src="/tv/logo.png"`, `<link rel="icon" href="/tv/icon.png">`, "body.shown .logo", `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound",
 		"remote.prompt", `"/tv/channel"`, "Playing on your TV"} {
 		if !strings.Contains(body, want) {
@@ -989,6 +989,60 @@ func TestTheTvStartsWithTheLibrarysStudios(t *testing.T) {
 
 // A mark between scenes that left the playlist is counted, so the pieces after it keep their place
 // in a player ("discontinuity sequence mismatch (1!=0)", hls.js in Chrome, 2026-12-09).
+func TestTheTvPlaylistStartsWhereAChannelBegan(t *testing.T) {
+	head := "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+	full := fmt.Sprintf(head, 20) + "#EXTINF:2.000000,\nseg20.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg21.ts\n" +
+		"#EXTINF:2.000000,\nseg22.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg23.ts\n#EXTINF:2.000000,\nseg24.ts\n"
+	got, gone := goonseshTvListFrom(full, 23)
+	want := fmt.Sprintf(head, 23) + "#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg23.ts\n#EXTINF:2.000000,\nseg24.ts\n"
+	if got != want || gone != 1 {
+		t.Fatalf("from 23: %d marks gone, got\n%s\nwant\n%s", gone, got, want)
+	}
+	for _, from := range []int{12, 20} {
+		if same, n := goonseshTvListFrom(full, from); same != full || n != 0 {
+			t.Fatalf("from %d, not past the first piece: changed to\n%s", from, same)
+		}
+	}
+	if first, last := goonseshTvListSpan(full); first != 20 || last != 24 {
+		t.Fatalf("the playlist spans %d to %d", first, last)
+	}
+
+	// The playlist from a piece waits for it and the two after it; past it, far ahead of it (a stream
+	// started afresh) or with no playlist, the list as it is serves.
+	live := &goonseshTvStream{dir: t.TempDir(), done: make(chan struct{})}
+	write := func(last int) {
+		var b strings.Builder
+		fmt.Fprintf(&b, head, 20)
+		for n := 20; n <= last; n++ {
+			fmt.Fprintf(&b, "#EXTINF:2.000000,\nseg%d.ts\n", n)
+		}
+		if err := os.WriteFile(filepath.Join(live.dir, "live.m3u8"), []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if _, ok := live.waitFrom(ctx, 25, time.Second); ok {
+		t.Fatal("tuned in with no playlist")
+	}
+	write(26)
+	if list, ok := live.waitFrom(ctx, 24, time.Second); !ok || !strings.Contains(list, "seg26.ts") {
+		t.Fatalf("pieces 24 to 26 are there, not tuned in: %v", ok)
+	}
+	for _, from := range []int{20, 40} {
+		if _, ok := live.waitFrom(ctx, from, time.Second); ok {
+			t.Fatalf("tuned in at %d", from)
+		}
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		write(29)
+	}()
+	started := time.Now()
+	if list, ok := live.waitFrom(ctx, 27, 5*time.Second); !ok || !strings.Contains(list, "seg29.ts") || time.Since(started) > 3*time.Second {
+		t.Fatalf("the new channel's pieces came, not tuned in: %v after %s", ok, time.Since(started))
+	}
+}
+
 func TestTheTvPlaylistCountsTheScenesThatLeftIt(t *testing.T) {
 	list := func(seq int, marks ...int) string {
 		var b strings.Builder

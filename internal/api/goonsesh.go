@@ -392,7 +392,7 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			"tv": goonseshTvOn(),
 			// GoonseshTV streamed on the home network, and where (goonsesh_tv_stream.go): the guide
 			// shows the address to put into a television.
-			"tvStream":        goonseshBoard.tvStreamEnabled(),
+			"tvStream":        goonseshTvStreamOn(),
 			"tvStreamUrl":     goonseshTvStreamURL(agent),
 			"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
 			"job":             job,

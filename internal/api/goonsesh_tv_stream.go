@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,11 +68,14 @@ const (
 	goonseshTvBehindMax      = 30 * time.Second // further behind the plan than this, the stream jumps to it
 	goonseshTvAheadMax       = 20 * time.Second
 	// Seconds read at once: when the stream starts (a player starts soon), after a change of channel
-	// (the new one comes soon, but not so far ahead that a player loses its place in the playlist),
-	// and from one scene to the next (ffmpeg's own start).
+	// (the page tunes its player in at the new channel's first piece, goonseshTvListFrom, and a
+	// player starts three pieces from the end: they are there at once; a player without the page
+	// plays on, still well inside the playlist), and from one scene to the next (ffmpeg's own start).
 	goonseshTvFirstBurst  = 8
-	goonseshTvSwitchBurst = 2
+	goonseshTvSwitchBurst = 6
 	goonseshTvLaterBurst  = 1
+	// How long a device tuning in at a new channel waits for its first pieces.
+	goonseshTvSwitchWait = 6 * time.Second
 	// The timestamps leave this much between two pieces: a piece's sound and last picture end a
 	// little after its length (AAC frames, the last frame's own time), and the next must not start
 	// under them.
@@ -150,15 +154,64 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 	})
 }
 
-// goonseshTvStreamOnly: with the switch off there is no stream, not even its address.
+// goonseshTvStreamOnly: with the switch off there is no stream, not even its address. On a
+// computer that uses another computer's library, the page and the playlist send a device to that
+// computer's (the page asks again when its stream is gone here, and lands there).
 func goonseshTvStreamOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !goonseshBoard.tvStreamEnabled() {
+		if !goonseshTvStreamOn() {
+			if there := goonseshTvElsewhere(); there != "" && r.Method == http.MethodGet &&
+				(r.URL.Path == goonseshTvStreamPath0 || r.URL.Path == goonseshTvStreamPath0+".m3u8") {
+				target := there + strings.TrimPrefix(r.URL.Path, goonseshTvStreamPath0)
+				if r.URL.RawQuery != "" {
+					target += "?" + r.URL.RawQuery
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, target, http.StatusFound)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// goonseshTvElsewhere is the stream of the computer whose library this one uses, at its address on
+// the home network ("" where this computer keeps its own, or that one has no such address).
+var goonseshTvElsewhere = goonseshTvLibraryStream
+
+func goonseshTvLibraryStream() string {
+	if goonseshTvLibraryHere() {
+		return ""
+	}
+	s := goonseshScreen
+	s.mu.Lock()
+	source, agent := s.settings.Source, s.agent
+	s.mu.Unlock()
+	if source == "" || agent == nil {
+		return ""
+	}
+	peer, ok := agent.Peer(source)
+	if !ok {
+		return ""
+	}
+	return goonseshTvHomeAddress(peer.URLs)
+}
+
+// goonseshTvHomeAddress is the first of a computer's addresses on the home network, with the
+// stream's path: a private address a TV in the house reaches (not the relay, not this computer).
+func goonseshTvHomeAddress(urls []string) string {
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsPrivate() {
+			return strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/") + goonseshTvStreamPath0
+		}
+	}
+	return ""
 }
 
 func goonseshTvLockedChannels() ([]goonseshTvChannel, error) {
@@ -215,7 +268,7 @@ func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) 
 		watching[i].ChannelID = goonseshTvChannelFor(channels, goonseshTvHouse.channelOf(watching[i].Where)).ID
 	}
 	return map[string]any{
-		"on":       goonseshBoard.tvStreamEnabled(),
+		"on":       goonseshTvStreamOn(),
 		"url":      goonseshTvStreamURL(agent),
 		"channel":  goonseshTvStreamChannel(channels).ID,
 		"watching": watching,
@@ -403,6 +456,8 @@ body.trouble .problem{display:block}
   var video = document.getElementById("tv"), source = "/tv.m3u8", body = document.body;
   var onAir = [], channel = { name: "", number: "" }, channels = [], channelId = "", pending = null;
   var offset = 0, playing = -1, shownKey = "", hideAt = 0, started = false;
+  // The address the player plays: after a change of channel, from the new channel's first piece on.
+  var tuned = source, tuning = null, tuneTimer = 0;
   function el(id) { return document.getElementById(id); }
   // What a TV's browser does with the stream, told to the app (its log), which can show it on
   // goonsesh's remote: a TV's own screen is all a member sees of it otherwise.
@@ -476,6 +531,12 @@ body.trouble .problem{display:block}
     var asked = Date.now(), xhr = new XMLHttpRequest();
     xhr.open("GET", "/tv/now", true);
     xhr.onload = function () {
+      // No stream here any more (switched off, or this computer uses another's library): the page
+      // asks again, and lands where GoonseshTV plays now.
+      if (xhr.status === 404) {
+        location.reload();
+        return;
+      }
       if (xhr.status !== 200) return;
       try {
         var d = JSON.parse(xhr.responseText);
@@ -486,8 +547,37 @@ body.trouble .problem{display:block}
         channelId = d.channelId || "";
         render();
       } catch (e) {}
+      tuneCheck();
     };
     xhr.send();
+  }
+  // A change of channel: the stream is asked what it has on until the new channel's first piece is
+  // in it, and the player tunes in there, instead of playing first what it still had of the old one.
+  function tuneTo(id) {
+    var after = -1;
+    for (var i = 0; i < onAir.length; i++) after = Math.max(after, onAir[i].seg);
+    tuning = { id: id, after: after, until: Date.now() + 20000 };
+    clearTimeout(tuneTimer);
+    tuneTimer = setTimeout(load, 300);
+  }
+  function tuneCheck() {
+    if (!tuning) return;
+    var from = -1;
+    for (var i = 0; i < onAir.length; i++) {
+      var item = onAir[i];
+      if (item.channelId === tuning.id && item.seg > tuning.after && (from < 0 || item.seg < from)) from = item.seg;
+    }
+    clearTimeout(tuneTimer);
+    if (from >= 0) {
+      tuning = null;
+      tuned = source + "?from=" + from;
+      if (method === "native") startNative("");
+      else if (method === "hls.js") startHls("");
+    } else if (Date.now() < tuning.until) {
+      tuneTimer = setTimeout(load, 300);
+    } else {
+      tuning = null;
+    }
   }
   // This device's channel, one up or down: its stream changes to it within seconds.
   function step(by) {
@@ -499,10 +589,10 @@ body.trouble .problem{display:block}
     channelId = id;
     render();
     show(6000);
+    tuneTo(id);
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "/tv/channel", true);
     xhr.setRequestHeader("Content-Type", "application/json");
-    xhr.onloadend = load;
     xhr.send(JSON.stringify({ channel: id }));
   }
   function play(sound) {
@@ -567,7 +657,7 @@ body.trouble .problem{display:block}
     triedNative = true;
     if (why) report("switch", "to the browser's own player: " + why);
     stuckSince = Date.now();
-    video.src = source;
+    video.src = tuned;
     try { video.load(); } catch (e) {}
     play(!video.muted);
   }
@@ -577,12 +667,16 @@ body.trouble .problem{display:block}
     mediaErrors = 0;
     if (why) report("switch", "to hls.js: " + why);
     stuckSince = Date.now();
+    if (hls) {
+      try { hls.destroy(); } catch (e) {}
+      hls = null;
+    }
     if (video.getAttribute("src")) {
       video.removeAttribute("src");
       try { video.load(); } catch (e) {}
     }
     hls = new window.Hls({ liveSyncDurationCount: 3 });
-    hls.loadSource(source);
+    hls.loadSource(tuned);
     hls.attachMedia(video);
     hls.on(window.Hls.Events.FRAG_CHANGED, function (_, data) {
       var m = /seg(\d+)\.ts/.exec((data && data.frag && (data.frag.relurl || data.frag.url)) || "");
@@ -610,7 +704,7 @@ body.trouble .problem{display:block}
           hls.recoverMediaError();
         }
       } else {
-        setTimeout(function () { if (hls) { hls.loadSource(source); hls.startLoad(); } }, 3000);
+        setTimeout(function () { if (hls) { hls.loadSource(tuned); hls.startLoad(); } }, 3000);
       }
     });
   }
@@ -628,7 +722,7 @@ body.trouble .problem{display:block}
   else if (nativeHls) {
     method = "native";
     if (worked === "native") triedNative = true;
-    video.src = source;
+    video.src = tuned;
   } else {
     trouble("This browser can't play the picture", "no hls.js and no HLS of its own");
   }
@@ -663,6 +757,10 @@ body.trouble .problem{display:block}
     if (started) return;
     started = true;
     play(true);
+  });
+  // Tuned in again (a change of channel): it plays on as soon as it can.
+  video.addEventListener("canplay", function () {
+    if (started && video.paused && !body.classList.contains("remote")) play(!video.muted);
   });
   document.addEventListener("click", wake);
   document.addEventListener("touchend", wake);
@@ -705,6 +803,7 @@ body.trouble .problem{display:block}
       trouble("No picture yet", what);
       // The stream may have started afresh (the app restarted, its pieces counted from 0 again): the
       // player that is left tunes in again.
+      tuned = source;
       if (method === "native") startNative("tune in again");
       else if (hlsOk) startHls("tune in again");
     }
@@ -757,8 +856,7 @@ body.trouble .problem{display:block}
       channelId = c.channel;
       render();
       show(6000);
-      load();
-      setTimeout(load, 3000);
+      tuneTo(c.channel);
     }
     if (typeof c.volume === "number") {
       video.volume = Math.max(0, Math.min(1, c.volume));
@@ -891,17 +989,31 @@ func goonseshTvStreamPlaylist(repo models.Repository) http.HandlerFunc {
 			http.Error(w, "GoonseshTV could not start.", http.StatusServiceUnavailable)
 			return
 		}
-		list, err := live.waitForList(r.Context(), goonseshTvFirstSegments, goonseshTvFirstWait)
-		if err != nil {
-			http.Error(w, "GoonseshTV could not start.", http.StatusServiceUnavailable)
-			return
+		// ?from=<piece>: the page's player tunes in at a new channel's first piece.
+		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+		list, tuned := "", false
+		if from > 0 {
+			list, tuned = live.waitFrom(r.Context(), from, goonseshTvSwitchWait)
+		}
+		if !tuned {
+			list, err = live.waitForList(r.Context(), goonseshTvFirstSegments, goonseshTvFirstWait)
+			if err != nil {
+				http.Error(w, "GoonseshTV could not start.", http.StatusServiceUnavailable)
+				return
+			}
 		}
 		goonseshTvViewers.saw(r, -1, time.Now())
+		discontinuities := live.cuts.sequence(list) // counted on the whole playlist, every time
+		if tuned {
+			var gone int
+			list, gone = goonseshTvListFrom(list, from)
+			discontinuities += gone
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-cache, no-store")
 		// A TV's Cast player is a page of its own (Google's): it reads the stream across origins.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		_, _ = w.Write([]byte(goonseshTvAbsoluteList(list, goonseshTvStreamPath0+"/", live.cuts.sequence(list))))
+		_, _ = w.Write([]byte(goonseshTvAbsoluteList(list, goonseshTvStreamPath0+"/", discontinuities)))
 	}
 }
 
@@ -968,6 +1080,73 @@ func (c *goonseshTvCuts) sequence(list string) int {
 	c.gone += n
 	c.seen = c.seen[n:]
 	return c.gone
+}
+
+// goonseshTvListFrom is `list` from piece `from` on, for a device that tunes in there after a change
+// of channel: what the old channel had left to play does not come first in its player. The marks
+// between scenes that go with the pieces before it are counted: they add to the playlist's
+// #EXT-X-DISCONTINUITY-SEQUENCE, like the ones that left it (goonseshTvCuts). `from` not past the
+// list's first piece: the list as it is.
+func goonseshTvListFrom(list string, from int) (string, int) {
+	first, cuts := goonseshTvListCuts(list)
+	if first < 0 || from <= first {
+		return list, 0
+	}
+	gone := 0
+	for _, seg := range cuts {
+		if seg < from {
+			gone++
+		}
+	}
+	lines := strings.Split(list, "\n")
+	out := make([]string, 0, len(lines))
+	var tags []string // the tags of the piece to come
+	seq := first
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
+			out = append(out, "#EXT-X-MEDIA-SEQUENCE:"+strconv.Itoa(from))
+		case line == "" || goonseshTvListHeader(line):
+			out = append(out, raw)
+		case strings.HasPrefix(line, "#"):
+			tags = append(tags, raw)
+		default:
+			if seq >= from {
+				out = append(out, tags...)
+				out = append(out, raw)
+			}
+			tags = nil
+			seq++
+		}
+	}
+	return strings.Join(out, "\n"), gone
+}
+
+// goonseshTvListHeader: a playlist's own tag, not one of a piece.
+func goonseshTvListHeader(line string) bool {
+	for _, tag := range []string{"#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-DISCONTINUITY-SEQUENCE:",
+		"#EXT-X-PLAYLIST-TYPE:", "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-ALLOW-CACHE:", "#EXT-X-ENDLIST"} {
+		if strings.HasPrefix(line, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// goonseshTvListSpan is a playlist's first and last piece (-1, -1: none).
+func goonseshTvListSpan(list string) (int, int) {
+	first, _ := goonseshTvListCuts(list)
+	if first < 0 {
+		return -1, -1
+	}
+	n := 0
+	for _, raw := range strings.Split(list, "\n") {
+		if line := strings.TrimSpace(raw); line != "" && !strings.HasPrefix(line, "#") {
+			n++
+		}
+	}
+	return first, first + n - 1
 }
 
 // goonseshTvListCuts is a playlist's first piece (-1: none) and the pieces a mark stands before,
@@ -1488,6 +1667,38 @@ func (c *goonseshTvStream) onAirNow() []goonseshTvOnAir {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]goonseshTvOnAir{}, c.onAir...)
+}
+
+// waitFrom waits for the playlist to hold piece `from` and the two after it, where a device tunes in
+// after a change of channel. False where the playlist is past `from` (the list as it is serves),
+// `from` is not about to come (a stream started afresh counts from 0 again), or it does not come in
+// time.
+func (c *goonseshTvStream) waitFrom(ctx context.Context, from int, limit time.Duration) (string, bool) {
+	deadline := time.Now().Add(limit)
+	for {
+		raw, err := os.ReadFile(filepath.Join(c.dir, "live.m3u8"))
+		if err != nil {
+			return "", false
+		}
+		list := string(raw)
+		first, last := goonseshTvListSpan(list)
+		if first < 0 || from <= first || from > last+goonseshTvFirstSegments {
+			return "", false
+		}
+		if last >= from+goonseshTvFirstSegments-1 {
+			return list, true
+		}
+		select {
+		case <-c.done:
+			return "", false
+		case <-ctx.Done():
+			return "", false
+		case <-time.After(250 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			return list, last >= from
+		}
+	}
 }
 
 // waitForList waits for the playlist with at least `pieces` pieces.

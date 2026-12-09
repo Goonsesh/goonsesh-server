@@ -158,7 +158,7 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Off (the stream, or GoonseshTV itself): what plays for the house stops now.
-	if !goonseshBoard.tvStreamEnabled() {
+	if !goonseshTvStreamOn() {
 		goonseshTvHouse.stop()
 	}
 	if in.ShareTags != nil {
@@ -293,6 +293,7 @@ func goonseshHomeUseLibraryOf(agent *goonsesh.Agent) http.HandlerFunc {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the library folders."})
 			return
 		}
+		goonseshTvHouse.stop() // GoonseshTV plays from that computer now (goonseshTvOn)
 		source := in.LibraryOf
 		if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
 			logger.Warnf("[goonsesh] library of %s: %v", peer.Name, err)

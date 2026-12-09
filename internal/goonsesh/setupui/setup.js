@@ -579,7 +579,7 @@
     const home = (state && state.home) || {};
     const libraryOf = home.libraryOf || "";
     $("set-library-of").hidden = !libraryOf;
-    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}. Add a folder to keep a library here too.`);
+    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}, and GoonseshTV plays there. Add a folder to keep a library here too.`);
 
     const folders = libraryOf ? [] : (libFolders || []);
     const list = $("set-folders");
