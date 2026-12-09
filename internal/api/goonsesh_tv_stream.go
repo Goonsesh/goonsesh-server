@@ -224,7 +224,7 @@ func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) 
 
 // goonseshTvRemoteCommand: POST /goonsesh/api/tv/stream/remote {"address", "volume"?, "muted"?,
 // "reload"?}, goonsesh's remote for one device: what its GoonseshTV page does next. Only a device
-// that shows the page (/tv) takes it; a player app or a Cast or AirPlay TV has its own remote.
+// that shows the page (/tv) takes it; a player app or a Cast TV has its own remote.
 func goonseshTvRemoteCommand(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Address string   `json:"address"`
@@ -331,12 +331,11 @@ func goonseshTvStreamPage(repo models.Repository) http.HandlerFunc {
 // failed on the stream, 2026-12-09). A TV's browser can be years old: no newer JavaScript.
 //
 // The page is a remote too: the channel's arrows, and on a TV the remote's channel
-// and up and down keys, change the house's channel (POST /tv/channel). And it sends the stream to a
-// TV like YouTube does, where the browser finds one: AirPlay in Safari (which plays the stream
-// itself for it: AirPlay hands the TV the stream's address, not hls.js's pictures), Cast in a browser
-// with the Remote Playback API. The TV then plays the stream itself, one address however often the
-// scene or the channel changes, without the logo and the rest: those are this page's, and in the
-// picture they would mean encoding it again.
+// and up and down keys, change its device's channel (POST /tv/channel). And it sends the stream to a
+// TV like YouTube does, where the browser finds one: Cast in a browser with the Remote Playback API.
+// The TV then plays the stream itself, one address however often the scene or the channel changes,
+// without the logo and the rest: those are this page's, and in the picture they would mean encoding
+// it again. No AirPlay: it only ever said "connecting"; a TV opens this page in its own browser.
 const goonseshTvPageHTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -367,7 +366,7 @@ body.shown .osd,body.remote .osd{opacity:1;pointer-events:auto}
 .next{margin-top:.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.82rem;opacity:.8}
 .tools{position:fixed;top:2.2vh;right:1.6vw;display:flex;align-items:center}
 .sound{display:none;padding:.45rem .9rem;border-radius:1rem;background:rgba(0,0,0,.6);font-weight:700}
-body.muted .sound,body.ask .sound{display:block}
+body.muted .sound{display:block}
 button{font:inherit;color:inherit}
 .tool,.step{display:inline-flex;align-items:center;justify-content:center;border:0;background:rgba(0,0,0,.6);cursor:pointer}
 .tool{width:2.4rem;height:2.4rem;margin-left:.6rem;border-radius:50%}
@@ -386,7 +385,7 @@ body.trouble .problem{display:block}
 [hidden]{display:none!important}
 </style>
 </head><body class="shown">
-<video id="tv" playsinline x-webkit-airplay="allow"></video>
+<video id="tv" playsinline></video>
 <div class="away">Playing on your TV</div>
 <div class="problem"><strong id="problem">No picture yet</strong><span id="problemDetail"></span></div>
 <div class="toast" id="toast"></div>
@@ -397,7 +396,7 @@ body.trouble .problem{display:block}
 <div class="bar" id="bar"><div class="fill" id="fill"></div></div>
 <div class="next" id="next"><span id="nextLead"></span><strong id="nextTitle"></strong></div>
 </div>
-<div class="tools"><div class="sound" id="sound">Tap or press OK for sound</div><button type="button" class="osd tool" id="send" hidden aria-label="Play on your TV" title="Play on your TV"><svg viewBox="0 0 24 24" id="airplay" hidden><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"></path><polygon points="12 15 17 21 7 21 12 15"></polygon></svg><svg viewBox="0 0 24 24" id="cast" hidden><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"></path><line x1="2" y1="20" x2="2.01" y2="20"></line></svg></button></div>
+<div class="tools"><div class="sound" id="sound">Tap or press OK for sound</div><button type="button" class="osd tool" id="send" hidden aria-label="Play on your TV" title="Play on your TV"><svg viewBox="0 0 24 24" id="cast" hidden><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"></path><line x1="2" y1="20" x2="2.01" y2="20"></line></svg></button></div>
 <script src="/tv/hls.js"></script>
 <script>
 (function () {
@@ -532,15 +531,6 @@ body.trouble .problem{display:block}
     if (key === 38 || key === 33 || key === 427) { step(1); return; }   // up, page up, channel up
     if (key === 40 || key === 34 || key === 428) { step(-1); return; }  // down, page down, channel down
     if (body.classList.contains("remote")) return;
-    if (askAirplay && key === -1) {
-      // Sent here by goonsesh's AirPlay button (its https page cannot play this http stream itself).
-      askAirplay = false;
-      body.classList.remove("ask");
-      el("sound").textContent = "Tap or press OK for sound";
-      play(true);
-      video.webkitShowPlaybackTargetPicker();
-      return;
-    }
     if (video.muted) play(true);
     if (key === -1 || key === 13) full();
   }
@@ -554,11 +544,10 @@ body.trouble .problem{display:block}
   tool("up", function () { step(1); });
   tool("down", function () { step(-1); });
 
-  // Safari: its own player, which AirPlay can send to a TV. Elsewhere hls.js, and where that shows
-  // no picture (a TV's browser, as on a Samsung TV that showed the page and no video) the
-  // browser's own player, where it has one. A TV is not asked to Cast (a second video there can take
-  // the TV's one video decoder).
-  var airplay = !!window.WebKitPlaybackTargetAvailabilityEvent && video.canPlayType("application/vnd.apple.mpegurl") !== "";
+  // Safari: its own player. Elsewhere hls.js, and where that shows no picture (a TV's browser, as on
+  // a Samsung TV that showed the page and no video) the browser's own player, where it has one. A TV
+  // is not asked to Cast (a second video there can take the TV's one video decoder).
+  var safari = !!window.WebKitPlaybackTargetAvailabilityEvent && video.canPlayType("application/vnd.apple.mpegurl") !== "";
   var tvBrowser = /Tizen|SMART-TV|SmartTV|Web0S|webOS|NetCast|BRAVIA|HbbTV|CrKey|Android TV|GoogleTV|\bAFT[A-Z0-9]/.test(navigator.userAgent);
   var nativeHls = video.canPlayType("application/vnd.apple.mpegurl") !== "";
   var hlsOk = !!(window.Hls && window.Hls.isSupported());
@@ -635,7 +624,7 @@ body.trouble .problem{display:block}
   // decode 4K).
   var worked = "";
   try { worked = localStorage.getItem("goonseshTvPlayer") || ""; } catch (e) {}
-  if (!airplay && hlsOk && !(worked === "native" && nativeHls)) startHls("");
+  if (!safari && hlsOk && !(worked === "native" && nativeHls)) startHls("");
   else if (nativeHls) {
     method = "native";
     if (worked === "native") triedNative = true;
@@ -643,22 +632,7 @@ body.trouble .problem{display:block}
   } else {
     trouble("This browser can't play the picture", "no hls.js and no HLS of its own");
   }
-  var askAirplay = airplay && /[?&]airplay=1/.test(location.search);
-  if (askAirplay) {
-    body.classList.add("ask");
-    el("sound").textContent = "Tap to send it to your TV";
-  }
-  if (airplay) {
-    el("airplay").hidden = false;
-    video.addEventListener("webkitplaybacktargetavailabilitychanged", function (event) {
-      el("send").hidden = event.availability !== "available";
-    });
-    video.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", function () {
-      body.classList.toggle("remote", !!video.webkitCurrentPlaybackTargetIsWireless);
-      if (video.webkitCurrentPlaybackTargetIsWireless) play(true);
-    });
-    tool("send", function () { video.webkitShowPlaybackTargetPicker(); });
-  } else if (!tvBrowser) {
+  if (!safari && !tvBrowser) {
     var caster = document.createElement("video");
     if (caster.remote && caster.remote.watchAvailability) {
       caster.preload = "none";

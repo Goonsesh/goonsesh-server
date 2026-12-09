@@ -104,14 +104,14 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("%d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline x-webkit-airplay="allow"></video>`,
+	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline></video>`,
 		`<img class="logo" src="/tv/logo.png"`, `<link rel="icon" href="/tv/icon.png">`, "body.shown .logo", `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound",
-		"webkitShowPlaybackTargetPicker", "remote.prompt", `"/tv/channel"`, "Playing on your TV", "Tap to send it to your TV"} {
+		"remote.prompt", `"/tv/channel"`, "Playing on your TV"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "controls") || strings.Contains(body, "–") || strings.Contains(body, "—") {
+	if strings.Contains(body, "controls") || strings.Contains(body, "–") || strings.Contains(body, "—") || strings.Contains(strings.ToLower(body), "airplay") {
 		t.Error("a player's controls or a dash on the page")
 	}
 	if !strings.Contains(rec.Header().Get("Vary"), "Accept") {
