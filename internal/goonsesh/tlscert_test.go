@@ -19,14 +19,14 @@ import (
 func TestWithHTTPSNamesPutsNamesFirst(t *testing.T) {
 	list := []string{"http://192.168.0.2:9977", "http://100.64.1.2:9977", "http://localhost:9977"}
 	hostFor := func(ip string) string {
-		if ip == "localhost" {
+		if ip == "100.64.1.2" {
 			return ""
 		}
 		return ip + ".label.goonsesh.net"
 	}
 	got := withHTTPSNames(list, hostFor)
 	want := []string{
-		"https://192.168.0.2.label.goonsesh.net:9977", "https://100.64.1.2.label.goonsesh.net:9977",
+		"https://192.168.0.2.label.goonsesh.net:9977", "https://127.0.0.1.label.goonsesh.net:9977",
 		"http://192.168.0.2:9977", "http://100.64.1.2:9977", "http://localhost:9977",
 	}
 	if !slices.Equal(got, want) {

@@ -168,6 +168,9 @@ func (a *Agent) addresses() []string {
 // withHTTPSNames puts this server's https name for each home or tailnet address first (tlscert.go):
 // a browser that reaches one gets HTTP/2 and needs no exception for http. The plain addresses stay,
 // for a network whose router refuses names that point into it.
+// maxNamedAddresses keeps the list within what goonsesh takes (ten).
+const maxNamedAddresses = 4
+
 func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
 	var named []string
 	for _, address := range list {
@@ -175,7 +178,11 @@ func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
 		if err != nil || u.Scheme != "http" {
 			continue
 		}
-		if host := hostFor(u.Hostname()); host != "" {
+		ip := u.Hostname()
+		if ip == "localhost" {
+			ip = "127.0.0.1" // 127-0-0-1.<label>: a browser on this machine gets HTTP/2 too
+		}
+		if host := hostFor(ip); host != "" && len(named) < maxNamedAddresses {
 			named = append(named, "https://"+net.JoinHostPort(host, u.Port()))
 		}
 	}
