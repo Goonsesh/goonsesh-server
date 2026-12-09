@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stashapp/stash/internal/manager/config"
+	"github.com/stashapp/stash/pkg/models"
 )
 
 // The stream on the home network is off until the member switches it on: off,
@@ -84,26 +87,40 @@ func TestTheTvStreamIsOffUntilSwitchedOn(t *testing.T) {
 	}
 }
 
-// The channel list names every channel at the address the device used.
-func TestTheTvChannelListPointsAtThisComputer(t *testing.T) {
-	list := goonseshTvM3U("http://192.168.0.2:9977", []goonseshTvChannel{
-		{ID: "all", Name: "Everything"}, {ID: "ab12cd34", Name: `Late "night"  mix`},
-	})
-	for _, want := range []string{
-		"#EXTM3U\n",
-		`tvg-name="Everything" group-title="GoonseshTV",Everything` + "\nhttp://192.168.0.2:9977/tv/all.m3u8\n",
-		`tvg-name="Late 'night' mix" group-title="GoonseshTV",Late 'night' mix` + "\nhttp://192.168.0.2:9977/tv/ab12cd34.m3u8\n",
-	} {
-		if !strings.Contains(list, want) {
-			t.Errorf("the list lacks %q:\n%s", want, list)
+// A browser opening /tv gets a page that plays the stream; the page is the stream's own.
+func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
+	page := goonseshTvStreamPage(models.Repository{})
+	req := httptest.NewRequest(http.MethodGet, "/tv", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+	rec := httptest.NewRecorder()
+	page(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("%d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, "autoplay muted playsinline controls"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
 		}
+	}
+	if !strings.Contains(rec.Header().Get("Vary"), "Accept") {
+		t.Error("no Vary: Accept, a cache could give a player the page")
+	}
+	if len(goonseshTvHlsJS) < 100000 || len(goonseshTvLogo) < 1000 {
+		t.Fatalf("hls.js (%d bytes) or the logo (%d bytes) is not in the program", len(goonseshTvHlsJS), len(goonseshTvLogo))
 	}
 }
 
 func TestATvPlaylistNamesItsPiecesByAbsolutePaths(t *testing.T) {
+	// The very first piece: no mark of a new scene before it.
+	start := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\nseg1.ts\n"
+	if got, want := goonseshTvAbsoluteList(start, "/tv/"), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:2.000000,\n/tv/seg0.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n/tv/seg1.ts\n"; got != want {
+		t.Fatalf("the first piece: got\n%s\nwant\n%s", got, want)
+	}
+
 	in := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:4.000000,\nseg5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.000000,\nseg6.ts\n"
-	got := goonseshTvAbsoluteList(in, "/tv/all/")
-	want := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:4.000000,\n/tv/all/seg5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.000000,\n/tv/all/seg6.ts\n"
+	got := goonseshTvAbsoluteList(in, "/tv/")
+	want := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:4.000000,\n/tv/seg5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4.000000,\n/tv/seg6.ts\n"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -144,21 +161,22 @@ func TestWhatTheTvStreamPlaysNow(t *testing.T) {
 	}
 }
 
-// One piece's ffmpeg: a scene without sound gets silence, the pieces after the first are marked as a
-// new scene, and the timestamps go on from what the playlist already holds.
+// One piece's ffmpeg: the logo on the picture, a scene without sound gets silence, the pieces after
+// the first are marked as a new scene, and the timestamps go on from what the playlist holds.
 func TestATvPiecesFfmpeg(t *testing.T) {
 	encoder := []string{"-c:v", "libx264"}
 	quiet := goonseshTvPiece{sceneID: 4, path: "/videos/a.mp4", offset: 90 * time.Second, length: 30 * time.Second}
-	args := goonseshTvPieceArgs(quiet, "/live/all", 125*time.Second, 1, true, encoder)
-	joined := strings.Join(args, " ")
+	joined := strings.Join(goonseshTvPieceArgs(quiet, "/live", "/tv/logo.png", 125*time.Second, 1, true, encoder), " ")
 	for _, want := range []string{
-		"-readrate 1 -readrate_initial_burst 1 -ss 90.000 -i /videos/a.mp4",
+		"-readrate 1 -readrate_initial_burst 1 -ss 90.000 -i /videos/a.mp4 -i /tv/logo.png",
 		"-f lavfi -i anullsrc=r=48000:cl=stereo",
-		"-t 30.000 -map 0:v:0 -map 1:a:0",
+		"[1:v]format=rgba,colorchannelmixer=aa=0.6[logo];[frame][logo]overlay=x=48:y=40",
+		"-t 30.000",
+		"-map [v] -map 2:a:0",
 		"-c:v libx264",
 		"-output_ts_offset 125.000",
 		"discont_start",
-		"/live/all/seg%d.ts /live/all/live.m3u8",
+		"/live/seg%d.ts /live/live.m3u8",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in\n%s", want, joined)
@@ -166,51 +184,64 @@ func TestATvPiecesFfmpeg(t *testing.T) {
 	}
 
 	loud := goonseshTvPiece{sceneID: 5, path: "/videos/b.mp4", audio: true, length: time.Minute}
-	joined = strings.Join(goonseshTvPieceArgs(loud, "/live/all", 0, 16, false, encoder), " ")
-	if strings.Contains(joined, "anullsrc") || !strings.Contains(joined, "-map 0:a:0") || strings.Contains(joined, "discont_start") || strings.Contains(joined, " -ss ") {
+	joined = strings.Join(goonseshTvPieceArgs(loud, "/live", "/tv/logo.png", 0, 8, false, encoder), " ")
+	if strings.Contains(joined, "anullsrc") || !strings.Contains(joined, "-map [v] -map 0:a:0") || strings.Contains(joined, "discont_start") || strings.Contains(joined, " -ss ") {
 		t.Errorf("a scene with sound, from its start, first: %s", joined)
 	}
 
+	// Black, and no logo where it could not be written.
 	black := goonseshTvPiece{length: time.Minute}
-	joined = strings.Join(goonseshTvPieceArgs(black, "/live/all", 0, 16, true, encoder), " ")
-	if !strings.Contains(joined, "color=c=black:s=1920x1080") || !strings.Contains(joined, "-map 1:a:0") {
+	joined = strings.Join(goonseshTvPieceArgs(black, "/live", "", 0, 8, true, encoder), " ")
+	if !strings.Contains(joined, "color=c=black:s=1920x1080") || !strings.Contains(joined, "-map [v] -map 1:a:0") || strings.Contains(joined, "overlay") {
 		t.Errorf("black: %s", joined)
 	}
 }
 
-// A channel plays while devices ask for it: once, however many ask; it stops a while after the last
-// asked, and its pieces go with it. At most goonseshTvMaxLive channels play.
-func TestATvChannelPlaysWhileWatched(t *testing.T) {
+// The stream plays while devices ask for it: once, however many ask; a change of channel reaches it;
+// it stops a while after the last asked, and its pieces go with it.
+func TestTheTvStreamPlaysWhileWatched(t *testing.T) {
 	saved := goonseshTvIdleAfter
 	goonseshTvIdleAfter = 150 * time.Millisecond
 	t.Cleanup(func() { goonseshTvIdleAfter = saved })
 	root := t.TempDir()
-	board := &goonseshTvLiveBoard{channels: map[string]*goonseshTvLiveChannel{}, dir: func() string { return root }}
+	house := &goonseshTvHouseBoard{dir: func() string { return filepath.Join(root, "live") }}
 
-	started := make(chan string, 10)
-	play := func(ctx context.Context, live *goonseshTvLiveChannel) {
-		started <- live.id
-		<-ctx.Done()
+	started := make(chan struct{}, 10)
+	switches := make(chan struct{}, 10)
+	play := func(ctx context.Context, live *goonseshTvStream) {
+		started <- struct{}{}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-live.switched:
+				switches <- struct{}{}
+			}
+		}
 	}
-	first, err := board.tuneIn("all", play)
+	first, err := house.tuneIn(play)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := board.tuneIn("all", play)
+	again, err := house.tuneIn(play)
 	if err != nil || again != first {
-		t.Fatalf("a second device started the channel again: %v", err)
+		t.Fatalf("a second device started it again: %v", err)
 	}
-	if id := <-started; id != "all" {
-		t.Fatalf("started %q", id)
-	}
+	<-started
 	if _, err := os.Stat(first.dir); err != nil {
 		t.Fatalf("no folder for its pieces: %v", err)
+	}
+	house.switchChannel()
+	select {
+	case <-switches:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the change of channel did not reach the stream")
 	}
 
 	// Watched: it goes on past the idle time.
 	for range 4 {
 		time.Sleep(60 * time.Millisecond)
-		if board.asked("all") == nil {
+		if house.asked() == nil {
 			t.Fatal("stopped while watched")
 		}
 	}
@@ -219,40 +250,72 @@ func TestATvChannelPlaysWhileWatched(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("still playing with nobody watching")
 	}
-	if board.asked("all") != nil {
+	if house.asked() != nil {
 		t.Fatal("still on the board")
 	}
 	if _, err := os.Stat(first.dir); !os.IsNotExist(err) {
 		t.Fatalf("its pieces stayed: %v", err)
 	}
+	house.switchChannel() // nothing playing: nothing to tell
 
 	goonseshTvIdleAfter = time.Hour
-	var playing []*goonseshTvLiveChannel
-	for _, id := range []string{"a", "b", "c", "d"} {
-		live, err := board.tuneIn(id, play)
-		if err != nil {
-			t.Fatal(err)
-		}
-		playing = append(playing, live)
+	next, err := house.tuneIn(play)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := board.tuneIn("e", play); err == nil {
-		t.Fatal("a fifth channel started")
+	house.stop()
+	select {
+	case <-next.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("still playing after stop")
 	}
-	board.stopAll()
-	for _, live := range playing {
-		select {
-		case <-live.done:
-		case <-time.After(3 * time.Second):
-			t.Fatalf("%s still plays after stopAll", live.id)
-		}
+}
+
+// The remote control: a channel there is picked and kept, one that is not is refused.
+func TestTheTvRemotePicksTheHousesChannel(t *testing.T) {
+	b := goonseshBoard
+	b.mu.Lock()
+	savedChannel, savedPath := b.tvStreamChannel, b.settings
+	b.tvStreamChannel = ""
+	b.mu.Unlock()
+	t.Cleanup(func() {
+		b.mu.Lock()
+		b.tvStreamChannel, b.settings = savedChannel, savedPath
+		b.mu.Unlock()
+	})
+	dir := t.TempDir()
+	b.mu.Lock()
+	b.settings = filepath.Join(dir, goonseshSettingsFile)
+	b.mu.Unlock()
+	// The channels are read from the data folder: an empty one has "everything" alone.
+	config.InitializeEmpty().SetConfigFile(filepath.Join(dir, "config.yml"))
+
+	pick := func(channel string) int {
+		req := httptest.NewRequest(http.MethodPost, "/goonsesh/api/tv/stream", strings.NewReader(`{"channel":"`+channel+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		goonseshTvPickChannel(rec, req)
+		return rec.Code
 	}
-	var left []string
-	for id := range board.channels {
-		left = append(left, id)
+	if got := b.tvStreamChannelID(); got != goonseshTvAllID {
+		t.Fatalf("nothing picked yet: %q", got)
 	}
-	if len(left) > 0 {
-		slices.Sort(left)
-		t.Fatalf("still on the board: %v", left)
+	if code := pick("nope"); code != http.StatusNotFound {
+		t.Fatalf("a channel that is not there: %d", code)
+	}
+	if code := pick(goonseshTvAllID); code != http.StatusOK {
+		t.Fatalf("everything: %d", code)
+	}
+	raw, err := os.ReadFile(b.settings)
+	if err != nil || !strings.Contains(string(raw), `"tvStreamChannel":"all"`) {
+		t.Fatalf("the pick is not kept: %s %v", raw, err)
+	}
+	// A channel picked and deleted since: the stream plays everything.
+	if err := b.setTVStreamChannel("gone"); err != nil {
+		t.Fatal(err)
+	}
+	if ch := goonseshTvStreamChannel([]goonseshTvChannel{{ID: goonseshTvAllID, Name: "Everything"}, {ID: "x1", Name: "Mix"}}); ch.ID != goonseshTvAllID {
+		t.Fatalf("a channel gone: plays %q", ch.ID)
 	}
 }
 
@@ -281,12 +344,16 @@ func TestTwoTvPiecesPlayAsOneStream(t *testing.T) {
 	if err := os.MkdirAll(live, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	logo := filepath.Join(dir, "logo.png")
+	if err := os.WriteFile(logo, goonseshTvLogo, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	encoder := goonseshTvEncoder(ffmpeg)
 	first := goonseshTvPiece{path: loud, audio: true, offset: 3 * time.Second, length: 5 * time.Second}
 	second := goonseshTvPiece{path: quiet, length: 6 * time.Second}
-	run(goonseshTvPieceArgs(first, live, 0, goonseshTvFirstBurst, false, encoder)...)
+	run(goonseshTvPieceArgs(first, live, logo, 0, goonseshTvFirstBurst, false, encoder)...)
 	goonseshTvCleanPieces(live)
-	run(goonseshTvPieceArgs(second, live, first.length+goonseshTvPieceGap, goonseshTvLaterBurst, true, encoder)...)
+	run(goonseshTvPieceArgs(second, live, logo, first.length+goonseshTvPieceGap, goonseshTvLaterBurst, true, encoder)...)
 	goonseshTvCleanPieces(live)
 
 	list, err := os.ReadFile(filepath.Join(live, "live.m3u8"))
@@ -315,5 +382,51 @@ func TestTwoTvPiecesPlayAsOneStream(t *testing.T) {
 	}
 	if total < 10.5 || total > 11.5 {
 		t.Fatalf("%.1f s in the playlist, want 11:\n%s", total, list)
+	}
+}
+
+// An ffmpeg a previous run of the app left writing the stream is ended at the next start; a process
+// that now has its number and is something else is left alone.
+func TestALeftoverTvFfmpegIsEnded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("not on Windows")
+	}
+	dir := t.TempDir()
+	config.InitializeEmpty().SetConfigFile(filepath.Join(dir, "config.yml"))
+	if err := os.MkdirAll(goonseshTvDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := func(args ...string) *exec.Cmd {
+		cmd := exec.Command("/bin/sh", append([]string{"-c", "sleep 30"}, args...)...)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		return cmd
+	}
+	ended := func(cmd *exec.Cmd) bool {
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+
+	other := start("something-else")
+	goonseshTvKeepPid(other.Process.Pid)
+	if goonseshTvKillLeftover() || ended(other) {
+		t.Fatal("a process that is not the stream's was ended")
+	}
+
+	leftover := start("x", filepath.Join(goonseshTvDir(), "live", "live.m3u8"))
+	goonseshTvKeepPid(leftover.Process.Pid)
+	if !goonseshTvKillLeftover() || !ended(leftover) {
+		t.Fatal("the leftover ffmpeg plays on")
+	}
+	if _, err := os.Stat(goonseshTvPidFile()); !os.IsNotExist(err) {
+		t.Fatalf("the note of it stayed: %v", err)
 	}
 }

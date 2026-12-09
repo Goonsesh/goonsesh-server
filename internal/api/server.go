@@ -346,6 +346,8 @@ func (s *Server) Start() error {
 func (s *Server) Shutdown() {
 	// The member's own background back before the app goes (goonsesh_screen.go).
 	goonseshScreenShutdown()
+	// GoonseshTV's stream on the home network ends with the app (goonsesh_tv_stream.go).
+	goonseshTvShutdown()
 	err := s.Server.Shutdown(context.TODO())
 	if err != nil {
 		logger.Errorf("Error shutting down http server: %v", err)

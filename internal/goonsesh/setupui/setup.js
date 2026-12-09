@@ -451,6 +451,24 @@
     $("set-tv-stream").checked = tvStreamOffered && home.tvStream === true;
     $("set-tv-stream-slot").hidden = !tvStreaming;
     if (tvStreaming && $("set-tv-stream-url").value !== home.tvStreamUrl) $("set-tv-stream-url").value = home.tvStreamUrl;
+    // The channel the stream plays: picked here or on goonsesh (a TV's remote cannot).
+    const tvChannels = Array.isArray(home.tvChannels) ? home.tvChannels : [];
+    $("set-tv-channel-row").hidden = !tvStreaming || tvChannels.length === 0;
+    const channelSelect = $("set-tv-channel");
+    if (document.activeElement !== channelSelect) {
+      const wanted = tvChannels.map((ch) => ch.id + "\n" + ch.name).join("\n\n");
+      if (channelSelect.dataset.channels !== wanted) {
+        channelSelect.textContent = "";
+        for (const ch of tvChannels) {
+          const option = document.createElement("option");
+          option.value = ch.id;
+          option.textContent = ch.name;
+          channelSelect.appendChild(option);
+        }
+        channelSelect.dataset.channels = wanted;
+      }
+      channelSelect.value = home.tvStreamChannel || "all";
+    }
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -1414,6 +1432,7 @@
   $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
   $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
   $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
+  $("set-tv-channel").addEventListener("change", (event) => saveSetting({ tvStreamChannel: event.target.value }));
   $("set-tv-stream-copy").addEventListener("click", async () => {
     const url = $("set-tv-stream-url").value;
     try {

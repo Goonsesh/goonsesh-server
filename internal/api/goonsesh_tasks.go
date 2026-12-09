@@ -89,10 +89,11 @@ type goonseshTaskBoard struct {
 	// GoonseshTV, the member's switch (goonsesh_tv_release.go): on unless switched off.
 	tv bool
 	// GoonseshTV streamed to the devices on the home network (goonsesh_tv_stream.go): off unless
-	// the member switches it on.
-	tvStream bool
-	settings string // where the switches are kept
-	pushing  map[int]bool
+	// the member switches it on; and the channel it plays ("" is "everything").
+	tvStream        bool
+	tvStreamChannel string
+	settings        string // where the switches are kept
+	pushing         map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -114,11 +115,12 @@ var goonseshBoard = &goonseshTaskBoard{
 const goonseshSettingsFile = "goonsesh-settings.json"
 
 type goonseshSettings struct {
-	AutoScan         *bool `json:"autoScan,omitempty"`
-	AutoCovers       *bool `json:"autoCovers,omitempty"`
-	AlbumNamesShared bool  `json:"albumNamesShared,omitempty"`
-	TV               *bool `json:"tv,omitempty"`
-	TVStream         bool  `json:"tvStream,omitempty"`
+	AutoScan         *bool  `json:"autoScan,omitempty"`
+	AutoCovers       *bool  `json:"autoCovers,omitempty"`
+	AlbumNamesShared bool   `json:"albumNamesShared,omitempty"`
+	TV               *bool  `json:"tv,omitempty"`
+	TVStream         bool   `json:"tvStream,omitempty"`
+	TVStreamChannel  string `json:"tvStreamChannel,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -141,6 +143,7 @@ func loadGoonseshSettings(dir string) {
 			b.tv = *saved.TV
 		}
 		b.tvStream = saved.TVStream
+		b.tvStreamChannel = saved.TVStreamChannel
 	}
 }
 
@@ -150,7 +153,7 @@ func (b *goonseshTaskBoard) saveSettings() error {
 		return nil
 	}
 	scan, covers, tv := b.autoScan, b.autoCovers, b.tv
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv, TVStream: b.tvStream})
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv, TVStream: b.tvStream, TVStreamChannel: b.tvStreamChannel})
 	if err != nil {
 		return err
 	}
@@ -203,6 +206,23 @@ func (b *goonseshTaskBoard) setTVStream(on bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.tvStream = on
+	return b.saveSettings()
+}
+
+// tvStreamChannelID is the channel the stream on the home network plays.
+func (b *goonseshTaskBoard) tvStreamChannelID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.tvStreamChannel == "" {
+		return goonseshTvAllID
+	}
+	return b.tvStreamChannel
+}
+
+func (b *goonseshTaskBoard) setTVStreamChannel(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tvStreamChannel = id
 	return b.saveSettings()
 }
 

@@ -35,9 +35,12 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"autoScan":         auto,
 		"autoCovers":       covers,
 		"tv":               tv,
-		// GoonseshTV on the home network: the switch, and the address the devices there open.
-		"tvStream":    tvStream,
-		"tvStreamUrl": goonseshTvStreamURL(agent),
+		// GoonseshTV on the home network: the switch, the address the devices there open, and the
+		// channel it plays, picked here or on goonsesh.com.
+		"tvStream":        tvStream,
+		"tvStreamUrl":     goonseshTvStreamURL(agent),
+		"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
+		"tvChannels":      goonseshTvChannelNames(),
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
@@ -101,13 +104,14 @@ func goonseshHomeStop(w http.ResponseWriter, r *http.Request) {
 // goonseshHomeSettings: POST /goonsesh/setup/settings — any of the window's switches.
 func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoScan           *bool `json:"autoScan"`
-		FingerprintsPaused *bool `json:"fingerprintsPaused"`
-		ShareTags          *bool `json:"shareTags"`
-		AutoCovers         *bool `json:"autoCovers"`
-		TV                 *bool `json:"tv"`
-		TVStream           *bool `json:"tvStream"`
-		StartAtLogin       *bool `json:"startAtLogin"`
+		AutoScan           *bool   `json:"autoScan"`
+		FingerprintsPaused *bool   `json:"fingerprintsPaused"`
+		ShareTags          *bool   `json:"shareTags"`
+		AutoCovers         *bool   `json:"autoCovers"`
+		TV                 *bool   `json:"tv"`
+		TVStream           *bool   `json:"tvStream"`
+		TVStreamChannel    *string `json:"tvStreamChannel"`
+		StartAtLogin       *bool   `json:"startAtLogin"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
@@ -147,9 +151,15 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.TVStreamChannel != nil {
+		if err := goonseshTvSetStreamChannel(*in.TVStreamChannel); err != nil {
+			fail(err)
+			return
+		}
+	}
 	// Off (the stream, or GoonseshTV itself): what plays for the house stops now.
 	if !goonseshBoard.tvStreamEnabled() {
-		goonseshTvLive.stopAll()
+		goonseshTvHouse.stop()
 	}
 	if in.ShareTags != nil {
 		agent := goonsesh.Current()

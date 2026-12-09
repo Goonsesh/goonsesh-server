@@ -204,6 +204,8 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get(goonseshPrefix+"/api/tv", goonseshTvHandler(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels", goonseshTvSaveChannel(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels/{channelId}/delete", goonseshTvDeleteChannel(repo))
+			// The remote control of the stream on the home network (goonsesh_tv_stream.go).
+			r.Post(goonseshPrefix+"/api/tv/stream", goonseshTvPickChannel)
 		})
 		r.Get(goonseshPrefix+"/api/entity/{entityType}/{entityId}", goonseshEntityHandler(repo))
 		r.Post(goonseshPrefix+"/api/entity/{entityType}/{entityId}/goonsesh", goonseshEntityLink(repo))
@@ -388,10 +390,11 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			"tv": goonseshTvOn(),
 			// GoonseshTV streamed on the home network, and where (goonsesh_tv_stream.go): the guide
 			// shows the address to put into a television.
-			"tvStream":    goonseshBoard.tvStreamEnabled(),
-			"tvStreamUrl": goonseshTvStreamURL(agent),
-			"job":         job,
-			"generated":   goonseshGeneratedCounts(r.Context(), repo),
+			"tvStream":        goonseshBoard.tvStreamEnabled(),
+			"tvStreamUrl":     goonseshTvStreamURL(agent),
+			"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
+			"job":             job,
+			"generated":       goonseshGeneratedCounts(r.Context(), repo),
 			// Folders whose missing files wait for the member's word, and what keeps the library from
 			// working at all (goonsesh_tasks.go).
 			"held":     held,

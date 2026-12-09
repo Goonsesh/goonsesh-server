@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/stashapp/stash/internal/goonsesh"
 	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/models"
 	"github.com/stashapp/stash/pkg/txn"
@@ -332,6 +333,8 @@ func writeGoonseshTv(w http.ResponseWriter, r *http.Request, repo models.Reposit
 		"channels": channels, "maxChannels": goonseshTvMaxChannels,
 		"date": plan.Date, "start": plan.Start, "end": plan.End, "plan": plan.Channels,
 		"now": time.Now().UnixMilli(),
+		// The stream on the home network: on or off, its address, the channel it plays.
+		"stream": goonseshTvStreamState(goonsesh.Current(), channels),
 	})
 }
 
