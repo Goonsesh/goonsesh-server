@@ -103,7 +103,7 @@ func TestABrowserGetsAPageThatPlaysTheTv(t *testing.T) {
 	}
 	for _, want := range []string{`source = "/tv.m3u8"`, `<script src="/tv/hls.js"></script>`, `<video id="tv" playsinline x-webkit-airplay="allow"></video>`,
 		`<img class="logo" src="/tv/logo.png"`, `"/tv/now"`, "FRAG_CHANGED", "requestFullscreen", "Tap or press OK for sound",
-		"webkitShowPlaybackTargetPicker", "remote.prompt", `"/tv/channel"`, "Playing on your TV"} {
+		"webkitShowPlaybackTargetPicker", "remote.prompt", `"/tv/channel"`, "Playing on your TV", "Tap to send it to your TV"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
