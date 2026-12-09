@@ -86,8 +86,10 @@ type goonseshTaskBoard struct {
 	autoCovers bool
 	// The albums under a video got its names once (goonseshAlbumNamesCatchUp), kept with the switches.
 	albumNamesShared bool
-	settings         string // where the switches are kept
-	pushing          map[int]bool
+	// GoonseshTV, the member's switch (goonsesh_tv_release.go): on unless switched off.
+	tv       bool
+	settings string // where the switches are kept
+	pushing  map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -103,7 +105,7 @@ type goonseshTaskBoard struct {
 }
 
 var goonseshBoard = &goonseshTaskBoard{
-	every: goonseshScanEvery(os.Getenv("GOONSESH_SCAN_EVERY_MINUTES")), autoScan: true, autoCovers: true, pushing: map[int]bool{},
+	every: goonseshScanEvery(os.Getenv("GOONSESH_SCAN_EVERY_MINUTES")), autoScan: true, autoCovers: true, tv: true, pushing: map[int]bool{},
 }
 
 const goonseshSettingsFile = "goonsesh-settings.json"
@@ -112,6 +114,7 @@ type goonseshSettings struct {
 	AutoScan         *bool `json:"autoScan,omitempty"`
 	AutoCovers       *bool `json:"autoCovers,omitempty"`
 	AlbumNamesShared bool  `json:"albumNamesShared,omitempty"`
+	TV               *bool `json:"tv,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -130,6 +133,9 @@ func loadGoonseshSettings(dir string) {
 			b.autoCovers = *saved.AutoCovers
 		}
 		b.albumNamesShared = saved.AlbumNamesShared
+		if saved.TV != nil {
+			b.tv = *saved.TV
+		}
 	}
 }
 
@@ -138,8 +144,8 @@ func (b *goonseshTaskBoard) saveSettings() error {
 	if b.settings == "" {
 		return nil
 	}
-	scan, covers := b.autoScan, b.autoCovers
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared})
+	scan, covers, tv := b.autoScan, b.autoCovers, b.tv
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv})
 	if err != nil {
 		return err
 	}
@@ -163,6 +169,21 @@ func (b *goonseshTaskBoard) setAlbumNamesDone() {
 	if err := b.saveSettings(); err != nil {
 		logger.Warnf("goonsesh: keeping the settings: %v", err)
 	}
+}
+
+// tvEnabled: GoonseshTV is on.
+func (b *goonseshTaskBoard) tvEnabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tv
+}
+
+// setTV switches GoonseshTV and keeps the choice. Its channels and televisions stay either way.
+func (b *goonseshTaskBoard) setTV(on bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tv = on
+	return b.saveSettings()
 }
 
 // coversFromPhotos: a video with a photo set gets its cover from it.

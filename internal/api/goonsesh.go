@@ -387,8 +387,10 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			"nextScanAt":       goonseshTime(next),
 			"scanEveryMinutes": int(every / time.Minute),
 			"autoScan":         auto,
-			"job":              job,
-			"generated":        goonseshGeneratedCounts(r.Context(), repo),
+			// GoonseshTV is on here (the app's switch): goonsesh.com shows the way in only then.
+			"tv":        goonseshTvOn(),
+			"job":       job,
+			"generated": goonseshGeneratedCounts(r.Context(), repo),
 			// Folders whose missing files wait for the member's word, and what keeps the library from
 			// working at all (goonsesh_tasks.go).
 			"held":     held,

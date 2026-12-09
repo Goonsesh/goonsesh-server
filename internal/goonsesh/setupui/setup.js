@@ -441,6 +441,9 @@
     $("set-scan").checked = !!home.autoScan;
     $("set-covers").checked = home.autoCovers !== false;
     $("set-covers-row").hidden = !!home.libraryOf;
+    // GoonseshTV is on until switched off; a computer showing another one's library has none.
+    $("set-tv").checked = home.tv !== false;
+    $("set-tv-row").hidden = !!home.libraryOf;
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -1402,6 +1405,7 @@
   $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
   $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
+  $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
   $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
   $("set-hashes-info").addEventListener("click", (event) => {
     const open = $("set-hashes-more").hidden;

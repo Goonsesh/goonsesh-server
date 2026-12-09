@@ -23,7 +23,7 @@ import (
 func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[string]any {
 	board := goonseshBoard
 	board.mu.Lock()
-	last, next, every, auto, covers := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers
+	last, next, every, auto, covers, tv := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv
 	stoppedAt, running := board.stoppedAt, board.running
 	held := append([]goonseshHeldFolder{}, board.held...)
 	board.mu.Unlock()
@@ -34,6 +34,7 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"scanEveryMinutes": int(every / time.Minute),
 		"autoScan":         auto,
 		"autoCovers":       covers,
+		"tv":               tv,
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
@@ -101,6 +102,7 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 		FingerprintsPaused *bool `json:"fingerprintsPaused"`
 		ShareTags          *bool `json:"shareTags"`
 		AutoCovers         *bool `json:"autoCovers"`
+		TV                 *bool `json:"tv"`
 		StartAtLogin       *bool `json:"startAtLogin"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
@@ -125,6 +127,12 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AutoCovers != nil {
 		if err := goonseshBoard.setAutoCovers(*in.AutoCovers); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.TV != nil {
+		if err := goonseshBoard.setTV(*in.TV); err != nil {
 			fail(err)
 			return
 		}
