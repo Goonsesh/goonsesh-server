@@ -2,6 +2,8 @@ package goonsesh
 
 import (
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -55,5 +57,25 @@ func TestACopyIsFoundUpToNearBitsAndNotBeyond(t *testing.T) {
 		if _, _, ok := m.Find(rng.Uint64()); ok {
 			t.Fatal("a random photo was taken for a posted one")
 		}
+	}
+}
+
+func TestSharesTagsIsThisComputersSwitch(t *testing.T) {
+	a := &Agent{}
+	a.opts.StatePath = filepath.Join(t.TempDir(), "goonsesh.json")
+	if !a.SharesTags() {
+		t.Error("never chosen: on")
+	}
+	if err := os.WriteFile(a.shareTagsPath(), []byte("off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.SharesTags() {
+		t.Error("switched off here: off")
+	}
+	if err := os.WriteFile(a.shareTagsPath(), []byte("on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !a.SharesTags() {
+		t.Error("switched on here: on, whatever goonsesh last said")
 	}
 }

@@ -130,11 +130,13 @@ func (p *goonseshPostedPhotos) kick() {
 		p.running = false
 		p.mu.Unlock()
 	}()
-	if !p.agent.SharesFingerprints() || goonseshFingerprints.isPaused() {
+	// The computer's own "Share tags" switch decides, not the account: no picture is hashed or
+	// compared on a computer where it is off.
+	if !p.agent.SharesTags() || goonseshFingerprints.isPaused() {
 		return
 	}
 	ctx := context.Background()
-	// goonsesh first: where the feature is off (or goonsesh does not know it yet), no picture is hashed.
+	// The list first: without it (offline, or a goonsesh that has no list yet) nothing is hashed.
 	if err := p.refresh(ctx); err != nil {
 		logger.Warnf("[goonsesh] posted photos: %v", err)
 		return
@@ -232,7 +234,7 @@ func (p *goonseshPostedPhotos) hashMissing(ctx context.Context) {
 	})
 	done := 0
 	for _, fileID := range fileIDs {
-		if done >= goonseshPostedHashBatch || !p.agent.SharesFingerprints() || goonseshFingerprints.isPaused() {
+		if done >= goonseshPostedHashBatch || !p.agent.SharesTags() || goonseshFingerprints.isPaused() {
 			return
 		}
 		p.mu.Lock()
