@@ -60,22 +60,40 @@ func TestACopyIsFoundUpToNearBitsAndNotBeyond(t *testing.T) {
 	}
 }
 
-func TestSharesTagsIsThisComputersSwitch(t *testing.T) {
+func TestSharesFingerprintsIsThisComputersSwitch(t *testing.T) {
 	a := &Agent{}
 	a.opts.StatePath = filepath.Join(t.TempDir(), "goonsesh.json")
-	if !a.SharesTags() {
-		t.Error("never chosen: on")
+	if a.SharesFingerprints() {
+		t.Error("not paired: off")
 	}
-	if err := os.WriteFile(a.shareTagsPath(), []byte("off\n"), 0o600); err != nil {
-		t.Fatal(err)
+	a.state = &State{ServerID: "srv_test"}
+	a.fingerprints = true
+	if !a.SharesFingerprints() {
+		t.Error("never chosen here: goonsesh's record (on)")
 	}
-	if a.SharesTags() {
-		t.Error("switched off here: off")
+	a.fingerprints = false
+	if a.SharesFingerprints() {
+		t.Error("never chosen here: goonsesh's record (off)")
 	}
 	if err := os.WriteFile(a.shareTagsPath(), []byte("on\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !a.SharesTags() {
-		t.Error("switched on here: on, whatever goonsesh last said")
+	if !a.SharesFingerprints() {
+		t.Error("switched on here: on, whatever goonsesh's record or account says")
+	}
+	if !a.FingerprintsOffered() {
+		t.Error("the switch is shown on every paired computer")
+	}
+	a.fpRefused = true
+	if a.SharesFingerprints() {
+		t.Error("goonsesh refused a hash: none until the next heartbeat")
+	}
+	a.fpRefused = false
+	if err := os.WriteFile(a.shareTagsPath(), []byte("off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.fingerprints = true
+	if a.SharesFingerprints() {
+		t.Error("switched off here: off")
 	}
 }

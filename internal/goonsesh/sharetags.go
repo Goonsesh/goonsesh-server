@@ -63,19 +63,10 @@ func (a *Agent) SetShareTags(on bool) error {
 	return nil
 }
 
-// SharesTags: the member's "Share tags" switch in this app, for this computer. Never chosen (an
-// install from before 0.2.17): on, as goonsesh's record is.
-func (a *Agent) SharesTags() bool {
-	if on, chosen := a.ShareTagsChoice(); chosen {
-		return on
-	}
-	return true
-}
-
-// FingerprintsOffered: recognising videos is open to this member (a beta), as of the latest
-// heartbeat. False before the first, and from a goonsesh that does not say.
+// FingerprintsOffered: the app shows the "Share tags" switch — whenever this computer is paired.
+// (It was a beta of the account; that is gone.)
 func (a *Agent) FingerprintsOffered() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.state != nil && a.fpOffered
+	return a.state != nil
 }
