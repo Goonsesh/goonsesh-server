@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -132,6 +134,8 @@ func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 		r.Get(goonseshTvStreamPath0+"/now", goonseshTvStreamNow)
 		r.Get(goonseshTvStreamPath0+"/playlist.m3u", goonseshTvStreamChannelList)
 		r.Post(goonseshTvStreamPath0+"/channel", goonseshTvStreamPick)
+		r.Get(goonseshTvStreamPath0+"/remote", goonseshTvStreamRemote)
+		r.Post(goonseshTvStreamPath0+"/report", goonseshTvStreamReport)
 		r.Get(goonseshTvStreamPath0+"/{segment}", goonseshTvStreamSegment)
 	})
 }
@@ -188,12 +192,42 @@ func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) 
 	if live != nil {
 		onAir = live.onAirNow()
 	}
+	now := time.Now()
+	watching := goonseshTvViewers.watching(now, onAir)
+	pages := goonseshTvPages.states(now)
+	for i := range watching {
+		if page, ok := pages[watching[i].Where]; ok {
+			watching[i].Remote = &page
+		}
+	}
 	return map[string]any{
 		"on":       goonseshBoard.tvStreamEnabled(),
 		"url":      goonseshTvStreamURL(agent),
 		"channel":  goonseshTvStreamChannel(channels).ID,
-		"watching": goonseshTvViewers.watching(time.Now(), onAir),
+		"watching": watching,
 	}
+}
+
+// goonseshTvRemoteCommand: POST /goonsesh/api/tv/stream/remote {"address", "volume"?, "muted"?,
+// "reload"?}, goonsesh's remote for one device: what its GoonseshTV page does next. Only a device
+// that shows the page (/tv) takes it; a player app or a Cast or AirPlay TV has its own remote.
+func goonseshTvRemoteCommand(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Address string   `json:"address"`
+		Volume  *float64 `json:"volume"`
+		Muted   *bool    `json:"muted"`
+		Reload  bool     `json:"reload"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil || (in.Volume == nil && in.Muted == nil && !in.Reload) ||
+		(in.Volume != nil && (*in.Volume < 0 || *in.Volume > 1 || math.IsNaN(*in.Volume))) {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	if !goonseshTvPages.send(in.Address, goonseshTvCommand{Volume: in.Volume, Muted: in.Muted, Reload: in.Reload}, time.Now()) {
+		writeGoonseshJSON(w, http.StatusNotFound, map[string]string{"error": "That device isn't showing GoonseshTV's page."})
+		return
+	}
+	goonseshTvStreamStatus(w, r)
 }
 
 // goonseshTvStreamStatus: GET /goonsesh/api/tv/stream, the stream's state alone, which goonsesh's
@@ -293,7 +327,7 @@ html{font-size:2.2vh}
 @media (max-height:640px){html{font-size:14px}}
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 body.idle{cursor:none}
-video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain;background:#000}
+video{position:fixed;top:0;left:0;width:100%;height:100%;object-fit:contain}
 .logo{position:fixed;top:2.2vh;left:1.6vw;height:3.6vh;min-height:22px;opacity:.35;pointer-events:none}
 .osd{opacity:0;transition:opacity .35s ease;pointer-events:none}
 body.shown .osd,body.remote .osd{opacity:1;pointer-events:auto}
@@ -320,11 +354,19 @@ button{font:inherit;color:inherit}
 .away{position:fixed;top:0;left:0;width:100%;height:100%;display:none;align-items:center;justify-content:center;text-align:center;font-size:1.4rem;font-weight:800}
 body.remote .away{display:flex}
 body.remote video{visibility:hidden}
+.toast{position:fixed;top:2.2vh;left:50%;transform:translateX(-50%);padding:.45rem .9rem;border-radius:1rem;background:rgba(0,0,0,.6);font-weight:700;opacity:0;transition:opacity .25s ease;pointer-events:none}
+.toast.on{opacity:1}
+.problem{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);max-width:80vw;text-align:center;display:none}
+body.trouble .problem{display:block}
+.problem strong{display:block;font-size:1.3rem}
+.problem span{display:block;margin-top:.5rem;font-size:.8rem;opacity:.7}
 [hidden]{display:none!important}
 </style>
 </head><body class="shown">
 <video id="tv" playsinline x-webkit-airplay="allow"></video>
 <div class="away">Playing on your TV</div>
+<div class="problem"><strong id="problem">No picture yet</strong><span id="problemDetail"></span></div>
+<div class="toast" id="toast"></div>
 <img class="logo" src="/tv/logo.png" alt="GoonseshTV">
 <div class="osd channel" id="channel"><span class="number" id="number"></span><span class="name" id="name"></span><button type="button" class="step" id="down" aria-label="Previous channel" hidden><svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg></button><button type="button" class="step" id="up" aria-label="Next channel" hidden><svg viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg></button></div>
 <div class="osd info">
@@ -340,6 +382,34 @@ body.remote video{visibility:hidden}
   var onAir = [], channel = { name: "", number: "" }, channels = [], channelId = "", pending = null;
   var offset = 0, playing = -1, shownKey = "", hideAt = 0, started = false;
   function el(id) { return document.getElementById(id); }
+  // What a TV's browser does with the stream, told to the app (its log), which can show it on
+  // goonsesh's remote: a TV's own screen is all a member sees of it otherwise.
+  var reports = 0, reported = {};
+  function report(kind, detail) {
+    if (reports++ > 60) return;
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", "/tv/report", true);
+      xhr.setRequestHeader("Content-Type", "application/json");
+      xhr.send(JSON.stringify({ kind: kind, detail: String(detail || "").slice(0, 600) }));
+    } catch (e) {}
+  }
+  window.onerror = function (message, src, line) { report("script", message + " " + (src || "") + ":" + line); };
+  function can(type) {
+    try { return window.MediaSource && window.MediaSource.isTypeSupported(type) ? "yes" : "no"; } catch (e) { return "?"; }
+  }
+  var toastTimer = 0;
+  function toast(text) {
+    el("toast").textContent = text;
+    el("toast").className = "toast on";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el("toast").className = "toast"; }, 2000);
+  }
+  function trouble(text, detail) {
+    el("problem").textContent = text;
+    el("problemDetail").textContent = detail || "";
+    body.classList.toggle("trouble", !!text);
+  }
   function clock(ms) {
     var d = new Date(ms);
     try { return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
@@ -461,11 +531,45 @@ body.remote video{visibility:hidden}
   tool("up", function () { step(1); });
   tool("down", function () { step(-1); });
 
-  // Safari: its own player, which AirPlay can send to a TV. Elsewhere hls.js, and Cast through the
-  // Remote Playback API on a second video that only names the stream's address.
+  // Safari: its own player, which AirPlay can send to a TV. Elsewhere hls.js, and where that shows
+  // no picture (a TV's browser, as on a Samsung TV that showed the page and no video) the
+  // browser's own player, where it has one. A TV is not asked to Cast (a second video there can take
+  // the TV's one video decoder).
   var airplay = !!window.WebKitPlaybackTargetAvailabilityEvent && video.canPlayType("application/vnd.apple.mpegurl") !== "";
-  if (!airplay && window.Hls && window.Hls.isSupported()) {
-    var hls = new window.Hls({ liveSyncDurationCount: 3 });
+  var tvBrowser = /Tizen|SMART-TV|SmartTV|Web0S|webOS|NetCast|BRAVIA|HbbTV|CrKey|Android TV|GoogleTV|\bAFT[A-Z0-9]/.test(navigator.userAgent);
+  var nativeHls = video.canPlayType("application/vnd.apple.mpegurl") !== "";
+  var hlsOk = !!(window.Hls && window.Hls.isSupported());
+  var hls = null, method = "", mediaErrors = 0, triedNative = false, triedHls = false;
+  var lastTime = -1, stuckSince = Date.now(), seenPlaying = false;
+  report("start", "hls.js " + (window.Hls ? window.Hls.version + (hlsOk ? "" : " unsupported") : "missing") +
+    ", avc1.640034 " + can('video/mp4; codecs="avc1.640034"') + ", avc1.640033 " + can('video/mp4; codecs="avc1.640033"') +
+    ", avc1.640028 " + can('video/mp4; codecs="avc1.640028"') + ", aac " + can('audio/mp4; codecs="mp4a.40.2"') +
+    ", native hls " + (nativeHls ? video.canPlayType("application/vnd.apple.mpegurl") : "no") +
+    ", screen " + screen.width + "x" + screen.height + "@" + (window.devicePixelRatio || 1));
+  function startNative(why) {
+    if (hls) {
+      try { hls.destroy(); } catch (e) {}
+      hls = null;
+    }
+    method = "native";
+    triedNative = true;
+    if (why) report("switch", "to the browser's own player: " + why);
+    stuckSince = Date.now();
+    video.src = source;
+    try { video.load(); } catch (e) {}
+    play(!video.muted);
+  }
+  function startHls(why) {
+    method = "hls.js";
+    triedHls = true;
+    mediaErrors = 0;
+    if (why) report("switch", "to hls.js: " + why);
+    stuckSince = Date.now();
+    if (video.getAttribute("src")) {
+      video.removeAttribute("src");
+      try { video.load(); } catch (e) {}
+    }
+    hls = new window.Hls({ liveSyncDurationCount: 3 });
     hls.loadSource(source);
     hls.attachMedia(video);
     hls.on(window.Hls.Events.FRAG_CHANGED, function (_, data) {
@@ -476,12 +580,40 @@ body.remote video{visibility:hidden}
       }
     });
     hls.on(window.Hls.Events.ERROR, function (_, data) {
+      var what = data.type + " " + data.details + (data.fatal ? " (fatal)" : "") + (data.reason ? ": " + data.reason : "") +
+        (data.error && data.error.message ? ": " + data.error.message : "");
+      if (data.fatal || !reported[data.details]) {
+        reported[data.details] = true;
+        report("hls.js", what);
+      }
       if (!data.fatal) return;
-      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-      else setTimeout(function () { hls.loadSource(source); hls.startLoad(); }, 3000);
+      var codec = /Codec|Incompatible/.test(data.details);
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR || codec) {
+        mediaErrors += 1;
+        if ((codec || mediaErrors > 2) && nativeHls && !triedNative) {
+          startNative(what);
+        } else if (codec || mediaErrors > 4) {
+          trouble("This browser can't play the picture", what);
+        } else {
+          hls.recoverMediaError();
+        }
+      } else {
+        setTimeout(function () { if (hls) { hls.loadSource(source); hls.startLoad(); } }, 3000);
+      }
     });
-  } else {
+  }
+  video.addEventListener("error", function () {
+    var e = video.error;
+    var what = e ? "code " + e.code + (e.message ? ": " + e.message : "") : "unknown";
+    report("video", method + " " + what);
+    if (method === "native" && hlsOk && !triedHls) startHls(what);
+  });
+  if (!airplay && hlsOk) startHls("");
+  else if (nativeHls) {
+    method = "native";
     video.src = source;
+  } else {
+    trouble("This browser can't play the picture", "no hls.js and no HLS of its own");
   }
   var askAirplay = airplay && /[?&]airplay=1/.test(location.search);
   if (askAirplay) {
@@ -498,11 +630,11 @@ body.remote video{visibility:hidden}
       if (video.webkitCurrentPlaybackTargetIsWireless) play(true);
     });
     tool("send", function () { video.webkitShowPlaybackTargetPicker(); });
-  } else {
+  } else if (!tvBrowser) {
     var caster = document.createElement("video");
     if (caster.remote && caster.remote.watchAvailability) {
-      caster.src = location.protocol + "//" + location.host + source;
       caster.preload = "none";
+      caster.src = location.protocol + "//" + location.host + source;
       el("cast").hidden = false;
       try {
         var watching = caster.remote.watchAvailability(function (available) { el("send").hidden = !available; });
@@ -534,14 +666,99 @@ body.remote video{visibility:hidden}
   document.addEventListener("touchend", wake);
   document.addEventListener("keydown", wake);
   document.addEventListener("mousemove", function () { show(3000); });
+  function ranges() {
+    var out = [];
+    try { for (var i = 0; i < video.buffered.length; i++) out.push(video.buffered.start(i).toFixed(1) + "-" + video.buffered.end(i).toFixed(1)); } catch (e) {}
+    return out.join(",") || "none";
+  }
+  // The picture, watched: moving, it is told once; stuck for 20 s (nothing to show, or not moving
+  // while it plays), the other player is tried, then the screen says so.
+  function watchPicture() {
+    if (body.classList.contains("remote")) return;
+    var t = video.currentTime;
+    if (video.readyState > 2 && t !== lastTime && !video.paused) {
+      lastTime = t;
+      stuckSince = Date.now();
+      if (!seenPlaying) {
+        seenPlaying = true;
+        report("playing", method + " " + video.videoWidth + "x" + video.videoHeight);
+        trouble("");
+      }
+      return;
+    }
+    if (video.paused && video.readyState > 2) {
+      stuckSince = Date.now();
+      return;
+    }
+    if (Date.now() - stuckSince < 20000) return;
+    stuckSince = Date.now();
+    var what = method + ", ready " + video.readyState + ", network " + video.networkState + ", " + (video.paused ? "paused" : "playing") +
+      ", " + video.videoWidth + "x" + video.videoHeight + ", at " + t.toFixed(1) + ", buffered " + ranges();
+    report("stuck", what);
+    seenPlaying = false;
+    if (method === "hls.js" && nativeHls && !triedNative) startNative("no picture in 20 s");
+    else if (method === "native" && hlsOk && !triedHls) startHls("no picture in 20 s");
+    else trouble("No picture yet", what);
+  }
   setInterval(function () {
     if (Date.now() > hideAt) {
       body.classList.remove("shown");
       body.classList.add("idle");
     }
     if (started && video.paused && video.readyState > 2 && !body.classList.contains("remote")) play(!video.muted);
+    watchPicture();
     render();
   }, 1000);
+
+  // goonsesh's remote: volume, sound and reload, sent through the app. A request
+  // that waits for the next command, and says how the page is (volume, sound, picture) each time.
+  var after = -1, listening = null;
+  function listen() {
+    var xhr = new XMLHttpRequest();
+    listening = xhr;
+    xhr.open("GET", "/tv/remote?after=" + after + "&vol=" + Math.round(video.volume * 100) + "&muted=" + (video.muted ? 1 : 0) +
+      "&playing=" + (seenPlaying && !video.paused ? 1 : 0), true);
+    xhr.timeout = 40000;
+    xhr.onload = function () {
+      listening = null;
+      var ok = xhr.status === 200;
+      if (ok) {
+        try {
+          var d = JSON.parse(xhr.responseText), commands = d.commands || [];
+          if (after >= 0) for (var i = 0; i < commands.length; i++) obey(commands[i]);
+          after = d.seq;
+        } catch (e) { ok = false; }
+      }
+      setTimeout(listen, ok ? 0 : 5000);
+    };
+    xhr.onerror = xhr.ontimeout = function () { listening = null; setTimeout(listen, 5000); };
+    xhr.onabort = function () { listening = null; setTimeout(listen, 0); };
+    xhr.send();
+  }
+  function obey(c) {
+    if (c.reload) {
+      location.reload();
+      return;
+    }
+    if (typeof c.volume === "number") {
+      video.volume = Math.max(0, Math.min(1, c.volume));
+      toast("Volume " + Math.round(video.volume * 100));
+    }
+    if (c.muted === true) {
+      video.muted = true;
+      body.classList.add("muted");
+      toast("Sound off");
+    } else if (c.muted === false) {
+      play(true);
+      toast("Sound on");
+    }
+  }
+  // A change on the TV itself is told at once: the waiting request goes again.
+  video.addEventListener("volumechange", function () {
+    body.classList.toggle("muted", video.muted);
+    if (listening) listening.abort();
+  });
+  listen();
   setInterval(load, 5000);
   show(8000);
   load();
@@ -711,6 +928,235 @@ func goonseshTvStreamSegment(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
+// The page on a device (/tv) and goonsesh's remote (volume and the
+// rest set from goonsesh). The page asks /tv/remote and the answer waits for the next command, up to
+// goonseshTvRemoteWait; each ask says how the page is. It tells /tv/report what its player does,
+// which the app logs: a TV's own screen is all a member sees of it otherwise (a Samsung TV showed
+// the page and no picture).
+
+const (
+	goonseshTvRemoteWait  = 15 * time.Second
+	goonseshTvPageGone    = 45 * time.Second
+	goonseshTvCommandKept = 20
+	goonseshTvReportsMax  = 30 // a minute, a device
+)
+
+type goonseshTvCommand struct {
+	Seq    int      `json:"seq"`
+	Volume *float64 `json:"volume,omitempty"`
+	Muted  *bool    `json:"muted,omitempty"`
+	Reload bool     `json:"reload,omitempty"`
+}
+
+// goonseshTvPageState is how a device's page is, as goonsesh's remote shows it.
+type goonseshTvPageState struct {
+	Volume  float64 `json:"volume"` // 0 to 1
+	Muted   bool    `json:"muted"`
+	Playing bool    `json:"playing"`
+	Problem string  `json:"problem,omitempty"` // what its player said last, while it shows no picture
+}
+
+type goonseshTvPage struct {
+	state    goonseshTvPageState
+	seen     time.Time
+	commands []goonseshTvCommand
+	wake     chan struct{}
+	reports  []time.Time
+}
+
+type goonseshTvPageBoard struct {
+	mu    sync.Mutex
+	seq   int
+	pages map[string]*goonseshTvPage
+}
+
+var goonseshTvPages = &goonseshTvPageBoard{pages: map[string]*goonseshTvPage{}}
+
+func (b *goonseshTvPageBoard) page(where string) *goonseshTvPage {
+	p := b.pages[where]
+	if p == nil {
+		p = &goonseshTvPage{wake: make(chan struct{})}
+		b.pages[where] = p
+	}
+	return p
+}
+
+// heard notes a device's page asking, and how it is.
+func (b *goonseshTvPageBoard) heard(where string, volume float64, muted, playing bool, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.page(where)
+	p.state.Volume, p.state.Muted, p.state.Playing = volume, muted, playing
+	if playing {
+		p.state.Problem = ""
+	}
+	p.seen = now
+}
+
+// send hands a command to the page on `where`; false if no page there asks.
+func (b *goonseshTvPageBoard) send(where string, c goonseshTvCommand, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.pages[where]
+	if p == nil || now.Sub(p.seen) > goonseshTvPageGone {
+		return false
+	}
+	b.seq++
+	c.Seq = b.seq
+	p.commands = append(p.commands, c)
+	if len(p.commands) > goonseshTvCommandKept {
+		p.commands = p.commands[len(p.commands)-goonseshTvCommandKept:]
+	}
+	close(p.wake)
+	p.wake = make(chan struct{})
+	return true
+}
+
+// wait is the commands for `where` after `after`, waiting up to `limit` for one; after < 0 (a page
+// just opened) is none, at once: what was sent before it is not for it.
+func (b *goonseshTvPageBoard) wait(ctx context.Context, where string, after int, limit time.Duration) (int, []goonseshTvCommand) {
+	since := func() (int, []goonseshTvCommand, chan struct{}) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		p := b.page(where)
+		out := []goonseshTvCommand{}
+		if after >= 0 {
+			for _, c := range p.commands {
+				if c.Seq > after {
+					out = append(out, c)
+				}
+			}
+		}
+		return b.seq, out, p.wake
+	}
+	seq, out, wake := since()
+	if after < 0 || len(out) > 0 {
+		return seq, out
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-wake:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	seq, out, _ = since()
+	return seq, out
+}
+
+// told keeps what a page's player said; false past goonseshTvReportsMax a minute (a page that
+// reloads again and again).
+func (b *goonseshTvPageBoard) told(where, kind, detail string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.page(where)
+	kept := p.reports[:0]
+	for _, at := range p.reports {
+		if now.Sub(at) < time.Minute {
+			kept = append(kept, at)
+		}
+	}
+	p.reports = kept
+	if len(p.reports) >= goonseshTvReportsMax {
+		return false
+	}
+	p.reports = append(p.reports, now)
+	switch kind {
+	case "playing":
+		p.state.Problem, p.state.Playing = "", true
+	case "stuck", "hls.js", "video", "script", "switch":
+		if !p.state.Playing || kind == "stuck" {
+			p.state.Problem = goonseshTvClip(kind+": "+detail, 200)
+		}
+	}
+	return true
+}
+
+// states is how each page that asked lately is, by address.
+func (b *goonseshTvPageBoard) states(now time.Time) map[string]goonseshTvPageState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[string]goonseshTvPageState{}
+	for where, p := range b.pages {
+		if now.Sub(p.seen) <= goonseshTvPageGone {
+			out[where] = p.state
+		}
+	}
+	return out
+}
+
+// goonseshTvClip keeps a device's words printable and short.
+func goonseshTvClip(text string, max int) string {
+	text = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, text)
+	if runes := []rune(text); len(runes) > max {
+		text = string(runes[:max])
+	}
+	return strings.TrimSpace(text)
+}
+
+func goonseshTvRequestAddress(r *http.Request) string {
+	if ip, err := getRequestIPFromCtx(r.Context()); err == nil && ip != nil {
+		return ip.String()
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// goonseshTvStreamRemote: GET /tv/remote?after=<seq>&vol=<0..100>&muted=0|1&playing=0|1, the page
+// asking for goonsesh's next command. A page that asks is a device to control: it counts as watching.
+func goonseshTvStreamRemote(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	after, err := strconv.Atoi(q.Get("after"))
+	if err != nil {
+		after = -1
+	}
+	volume := 1.0
+	if v, err := strconv.Atoi(q.Get("vol")); err == nil && v >= 0 && v <= 100 {
+		volume = float64(v) / 100
+	}
+	now := time.Now()
+	where := goonseshTvRequestAddress(r)
+	goonseshTvPages.heard(where, volume, q.Get("muted") == "1", q.Get("playing") == "1", now)
+	goonseshTvViewers.saw(r, -1, now)
+	seq, commands := goonseshTvPages.wait(r.Context(), where, after, goonseshTvRemoteWait)
+	w.Header().Set("Cache-Control", "no-store")
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"seq": seq, "commands": commands})
+}
+
+// goonseshTvStreamReport: POST /tv/report {"kind", "detail"}, what a page's player does, into the
+// app's log. JSON only, like /tv/channel: another site's page cannot send it unasked.
+func goonseshTvStreamReport(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeGoonseshJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "json only"})
+		return
+	}
+	var in struct {
+		Kind   string `json:"kind"`
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	where := goonseshTvRequestAddress(r)
+	kind, detail := goonseshTvClip(in.Kind, 20), goonseshTvClip(in.Detail, 600)
+	if goonseshTvPages.told(where, kind, detail, time.Now()) {
+		name, _ := goonseshTvDeviceName(r.UserAgent())
+		logger.Infof("[goonsesh] GoonseshTV on %s (%s): %s %s", name, where, kind, detail)
+		if kind == "start" {
+			logger.Infof("[goonsesh] GoonseshTV on %s (%s): browser %s", name, where, goonseshTvClip(r.UserAgent(), 300))
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // goonseshTvStreamPreflight answers a player on another origin that asks first (a Cast player is a
 // page of Google's; Chrome asks before it reads from the home network).
 func goonseshTvStreamPreflight(w http.ResponseWriter, r *http.Request) {
@@ -737,6 +1183,8 @@ type goonseshTvViewer struct {
 	Here  bool             `json:"here,omitempty"` // this computer itself
 	Since int64            `json:"since"`          // unix ms
 	OnAir *goonseshTvOnAir `json:"onAir,omitempty"`
+	// The page on it (/tv): what goonsesh's remote can change there. None: a player of its own.
+	Remote *goonseshTvPageState `json:"remote,omitempty"`
 
 	rank int
 	seg  int

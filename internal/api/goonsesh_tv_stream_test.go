@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -713,5 +714,102 @@ func TestTheTvStreamAnswersAPlayerThatAsksFirst(t *testing.T) {
 	h := rec.Header()
 	if rec.Code != http.StatusNoContent || h.Get("Access-Control-Allow-Origin") != "*" || h.Get("Access-Control-Allow-Private-Network") != "true" {
 		t.Fatalf("preflight: %d %v", rec.Code, h)
+	}
+}
+
+// goonsesh's remote and a device's page: a command waits for the page's next ask, a page just opened
+// gets none of the old ones, and a device without the page takes none.
+func TestTheTvPageTakesTheRemotesCommands(t *testing.T) {
+	saved := goonseshTvPages
+	goonseshTvPages = &goonseshTvPageBoard{pages: map[string]*goonseshTvPage{}}
+	t.Cleanup(func() { goonseshTvPages = saved })
+	ask := func(query string) (int, []goonseshTvCommand) {
+		r := httptest.NewRequest(http.MethodGet, "/tv/remote?"+query, nil)
+		r.Header.Set("User-Agent", "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) TV Safari/537.36")
+		r = r.WithContext(context.WithValue(r.Context(), IPCtxKey, net.ParseIP("192.168.0.50")))
+		rec := httptest.NewRecorder()
+		goonseshTvStreamRemote(rec, r)
+		var out struct {
+			Seq      int                 `json:"seq"`
+			Commands []goonseshTvCommand `json:"commands"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("answer: %s", rec.Body.String())
+		}
+		return out.Seq, out.Commands
+	}
+	if goonseshTvPages.send("192.168.0.50", goonseshTvCommand{Reload: true}, time.Now()) {
+		t.Fatal("a device that never asked took a command")
+	}
+	seq, commands := ask("after=-1&vol=40&muted=1&playing=0")
+	if len(commands) != 0 {
+		t.Fatalf("a new page got old commands: %+v", commands)
+	}
+	if st := goonseshTvPages.states(time.Now())["192.168.0.50"]; st.Volume != 0.4 || !st.Muted || st.Playing {
+		t.Fatalf("state: %+v", st)
+	}
+
+	// The next ask waits; a command ends the wait.
+	volume := 0.7
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		goonseshTvPages.send("192.168.0.50", goonseshTvCommand{Volume: &volume}, time.Now())
+	}()
+	started := time.Now()
+	next, commands := ask("after=" + strconv.Itoa(seq) + "&vol=40&muted=1&playing=1")
+	if len(commands) != 1 || commands[0].Volume == nil || *commands[0].Volume != 0.7 || next <= seq || time.Since(started) > 5*time.Second {
+		t.Fatalf("commands %+v, seq %d after %d, in %v", commands, next, seq, time.Since(started))
+	}
+
+	// The API: a volume out of range, a device without the page, then one with it.
+	call := func(body string) int {
+		rec := httptest.NewRecorder()
+		goonseshTvRemoteCommand(rec, httptest.NewRequest(http.MethodPost, "/goonsesh/api/tv/stream/remote", strings.NewReader(body)))
+		return rec.Code
+	}
+	if code := call(`{"address":"192.168.0.50","volume":2}`); code != http.StatusBadRequest {
+		t.Fatalf("volume 2: %d", code)
+	}
+	if code := call(`{"address":"192.168.0.51","muted":true}`); code != http.StatusNotFound {
+		t.Fatalf("no page there: %d", code)
+	}
+	if code := call(`{"address":"192.168.0.50","muted":false}`); code != http.StatusOK {
+		t.Fatalf("the TV: %d", code)
+	}
+}
+
+// What a page's player says goes to the log, JSON only, a limited number a minute, and the last
+// trouble shows on goonsesh's remote until the picture moves.
+func TestTheTvPageTellsWhatItsPlayerDoes(t *testing.T) {
+	saved := goonseshTvPages
+	goonseshTvPages = &goonseshTvPageBoard{pages: map[string]*goonseshTvPage{}}
+	t.Cleanup(func() { goonseshTvPages = saved })
+	tell := func(contentType, body string) int {
+		r := httptest.NewRequest(http.MethodPost, "/tv/report", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		r = r.WithContext(context.WithValue(r.Context(), IPCtxKey, net.ParseIP("192.168.0.50")))
+		rec := httptest.NewRecorder()
+		goonseshTvStreamReport(rec, r)
+		return rec.Code
+	}
+	if code := tell("text/plain", `{"kind":"stuck"}`); code != http.StatusUnsupportedMediaType {
+		t.Fatalf("a form: %d", code)
+	}
+	if code := tell("application/json", `{"kind":"stuck","detail":"hls.js, ready 0\nnetwork 2"}`); code != http.StatusNoContent {
+		t.Fatalf("report: %d", code)
+	}
+	goonseshTvPages.heard("192.168.0.50", 1, false, false, time.Now())
+	if st := goonseshTvPages.states(time.Now())["192.168.0.50"]; st.Problem != "stuck: hls.js, ready 0 network 2" {
+		t.Fatalf("problem: %q", st.Problem)
+	}
+	tell("application/json", `{"kind":"playing","detail":"native 3840x2160"}`)
+	if st := goonseshTvPages.states(time.Now())["192.168.0.50"]; st.Problem != "" {
+		t.Fatalf("still a problem once playing: %q", st.Problem)
+	}
+	for range goonseshTvReportsMax {
+		tell("application/json", `{"kind":"hls.js","detail":"x"}`)
+	}
+	if goonseshTvPages.told("192.168.0.50", "hls.js", "x", time.Now()) {
+		t.Fatal("no limit")
 	}
 }
