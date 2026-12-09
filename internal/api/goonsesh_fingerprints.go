@@ -475,6 +475,19 @@ func goonseshCut(text string, limit int) string {
 }
 
 // goonseshMetaNames keeps the first `limit` names, none twice.
+// goonseshParentStudio is a studio's parent in Stash (the network over a series), nil without one.
+// goonsesh gives a video of a series both studios, so the video says both.
+func goonseshParentStudio(ctx context.Context, repo models.Repository, studio *models.Studio) *models.Studio {
+	if studio == nil || studio.ParentID == nil || *studio.ParentID == studio.ID {
+		return nil
+	}
+	parent, err := repo.Studio.Find(ctx, *studio.ParentID)
+	if err != nil {
+		return nil
+	}
+	return parent
+}
+
 func goonseshMetaNames(names []string, limit int) []string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -506,7 +519,11 @@ func goonseshSceneMeta(ctx context.Context, repo models.Repository, scene *model
 	}
 	if scene.StudioID != nil {
 		if studio, err := repo.Studio.Find(ctx, *scene.StudioID); err == nil && studio != nil {
-			meta.Studios = goonseshMetaNames([]string{studio.Name}, 1)
+			names := []string{studio.Name}
+			if parent := goonseshParentStudio(ctx, repo, studio); parent != nil {
+				names = append(names, parent.Name)
+			}
+			meta.Studios = goonseshMetaNames(names, 2)
 		}
 	}
 	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err == nil && len(scene.PerformerIDs.List()) > 0 {

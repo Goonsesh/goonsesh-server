@@ -429,9 +429,12 @@ type goonseshScene struct {
 	URLs       []string `json:"urls"`
 	UpdatedAt  string   `json:"updatedAt"` // names the cover's version (a new cover is an update)
 	// With ids, so the page can filter by them.
-	StudioRef *goonseshRef  `json:"studioRef,omitempty"`
-	Cast      []goonseshRef `json:"cast"`
-	Tags      []goonseshRef `json:"tags"`
+	StudioRef *goonseshRef `json:"studioRef,omitempty"`
+	// The studio's parent in Stash (a network over its series): on goonsesh a video of a series
+	// has both as its studios.
+	ParentStudioRef *goonseshRef  `json:"parentStudioRef,omitempty"`
+	Cast            []goonseshRef `json:"cast"`
+	Tags            []goonseshRef `json:"tags"`
 	// The member's own marks (like, save, cum) — what Sesh Mode's and the Gooncave's buttons show.
 	Favorite bool `json:"favorite"`
 	Saved    bool `json:"saved"`
@@ -762,6 +765,10 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 			item.Studio = studio.Name
 			_ = studio.LoadStashIDs(ctx, repo.Studio)
 			item.StudioRef = &goonseshRef{ID: studio.ID, Name: studio.Name, GoonseshID: goonseshIDOf(studio.StashIDs.List())}
+			if parent := goonseshParentStudio(ctx, repo, studio); parent != nil {
+				_ = parent.LoadStashIDs(ctx, repo.Studio)
+				item.ParentStudioRef = &goonseshRef{ID: parent.ID, Name: parent.Name, GoonseshID: goonseshIDOf(parent.StashIDs.List())}
+			}
 		}
 	}
 	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err == nil && len(scene.PerformerIDs.List()) > 0 {
