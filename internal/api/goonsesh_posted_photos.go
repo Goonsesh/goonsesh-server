@@ -134,11 +134,12 @@ func (p *goonseshPostedPhotos) kick() {
 		return
 	}
 	ctx := context.Background()
-	p.hashMissing(ctx)
+	// goonsesh first: where the feature is off (or goonsesh does not know it yet), no picture is hashed.
 	if err := p.refresh(ctx); err != nil {
 		logger.Warnf("[goonsesh] posted photos: %v", err)
 		return
 	}
+	p.hashMissing(ctx)
 	if err := p.match(ctx); err != nil {
 		logger.Warnf("[goonsesh] posted photos: %v", err)
 		return
