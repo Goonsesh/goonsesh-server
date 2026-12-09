@@ -782,7 +782,7 @@ func (e *callError) Error() string { return fmt.Sprintf("%s: %s (%s)", e.Name, e
 // arrived, and the same videos were reported again and again (2026-11-30).
 const slowCallTimeout = 3 * time.Minute
 
-var slowCalls = map[string]bool{"home_server_put_links": true}
+var slowCalls = map[string]bool{"home_server_put_links": true, "home_server_posted_photos": true, "home_server_put_photo_matches": true}
 
 func (a *Agent) call(ctx context.Context, name string, data any, out any) error {
 	return a.callAs(ctx, "", name, data, out)

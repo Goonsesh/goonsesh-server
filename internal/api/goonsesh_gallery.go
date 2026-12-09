@@ -29,11 +29,13 @@ type goonseshGalleryImage struct {
 	Clip     bool    `json:"clip,omitempty"`
 	Duration float64 `json:"duration,omitempty"`
 	Format   string  `json:"format,omitempty"`
+	// The public post on goonsesh that shows this photo (goonsesh_posted_photos.go).
+	Posted *goonseshPostedRef `json:"posted,omitempty"`
 }
 
 // goonseshGalleryItem is one picture of a gallery as the pages see it: a photo, or a clip.
 func goonseshGalleryItem(img *models.Image) goonseshGalleryImage {
-	item := goonseshGalleryImage{ID: img.ID, Title: img.Title}
+	item := goonseshGalleryImage{ID: img.ID, Title: img.Title, Posted: goonseshPosted.of(img.ID)}
 	switch f := img.Files.Primary().(type) {
 	case *models.ImageFile:
 		if f != nil {
@@ -81,6 +83,15 @@ type goonseshAlbumVid struct {
 
 // goonseshGalleryImages is one page of a gallery's pictures, in their order, and how many it holds.
 func goonseshGalleryImages(ctx context.Context, repo models.Repository, galleryID, page, perPage int) ([]goonseshGalleryImage, int, error) {
+	return goonseshGalleryImagesPosted(ctx, repo, galleryID, page, perPage, "")
+}
+
+// goonseshGalleryImagesPosted is goonseshGalleryImages with posted "no" (only the pictures no
+// public post on goonsesh shows) or "yes" (only those).
+func goonseshGalleryImagesPosted(ctx context.Context, repo models.Repository, galleryID, page, perPage int, posted string) ([]goonseshGalleryImage, int, error) {
+	if posted == "no" || posted == "yes" {
+		return goonseshGalleryImagesByPosted(ctx, repo, galleryID, page, perPage, posted == "yes")
+	}
 	sort, direction := "path", models.SortDirectionEnumAsc
 	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
 		QueryOptions: models.QueryOptions{
@@ -107,6 +118,50 @@ func goonseshGalleryImages(ctx context.Context, repo models.Repository, galleryI
 		out = append(out, goonseshGalleryItem(img))
 	}
 	return out, result.Count, nil
+}
+
+// goonseshGalleryImagesByPosted: the gallery's pictures in their order, only the posted or the
+// not posted ones, one page of them. The ids first (all of them), then the page's pictures.
+func goonseshGalleryImagesByPosted(ctx context.Context, repo models.Repository, galleryID, page, perPage int, posted bool) ([]goonseshGalleryImage, int, error) {
+	sort, direction, all := "path", models.SortDirectionEnumAsc, -1
+	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
+		QueryOptions: models.QueryOptions{
+			FindFilter: &models.FindFilterType{PerPage: &all, Sort: &sort, Direction: &direction},
+		},
+		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
+			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
+		}},
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	var kept []int
+	for _, id := range result.IDs {
+		if goonseshPosted.isPosted(id) == posted {
+			kept = append(kept, id)
+		}
+	}
+	start := (page - 1) * perPage
+	if start > len(kept) {
+		start = len(kept)
+	}
+	ids := kept[start:min(start+perPage, len(kept))]
+	images, err := repo.Image.FindMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := []goonseshGalleryImage{}
+	for _, img := range images {
+		if img == nil {
+			continue
+		}
+		if err := img.LoadPrimaryFile(ctx, repo.File); err != nil {
+			out = append(out, goonseshGalleryImage{ID: img.ID, Title: img.Title, Posted: goonseshPosted.of(img.ID)})
+			continue
+		}
+		out = append(out, goonseshGalleryItem(img))
+	}
+	return out, len(kept), nil
 }
 
 // goonseshGalleryClipCount is how many of a gallery's pictures are clips (a video as primary file).
@@ -330,7 +385,7 @@ func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {
 			}
 			out = goonseshGalleryMetaFor(ctx, repo, g)
 			out.Page, out.PerPage = page, perPage
-			out.Images, out.ImageCount, err = goonseshGalleryImages(ctx, repo, g.ID, page, perPage)
+			out.Images, out.ImageCount, err = goonseshGalleryImagesPosted(ctx, repo, g.ID, page, perPage, r.URL.Query().Get("posted"))
 			return err
 		})
 		if err != nil {
