@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func TestSelfSignedCertificateIsKept(t *testing.T) {
 
 // https on the web app's port says where goonsesh works instead of a broken page.
 func TestWebAppAnswersHTTPSWithTheExplanation(t *testing.T) {
-	w := &WebApp{agent: &Agent{opts: Options{WebBase: "https://goonsesh.com"}}}
+	w := &WebApp{agent: &Agent{opts: Options{WebBase: "https://goonsesh.com", StatePath: filepath.Join(t.TempDir(), "state.json")}}}
 	request := httptest.NewRequest(http.MethodGet, "https://192.168.0.2:9978/library?x=1", nil)
 	request.TLS = &tls.ConnectionState{}
 	recorder := httptest.NewRecorder()

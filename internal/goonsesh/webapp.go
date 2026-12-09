@@ -108,12 +108,10 @@ func (w *WebApp) Listen(host string, port int) {
 		logger.Warnf("[goonsesh] web app could not listen on %s: %v", address, err)
 		return
 	}
-	// https on the same port, for a browser that tries it first (tlsmux.go).
-	if tlsConfig, err := bareAddressTLSConfig(w.agent.DataDir()); err == nil {
-		listener = newMuxListener(listener, tlsConfig)
-	} else {
-		logger.Warnf("[goonsesh] web app: http only: %v", err)
-	}
+	// https on the same port: by this server's name with HTTP/2 (tlscert.go), by bare address for a
+	// browser that tries https first (tlsmux.go).
+	listener = w.agent.Certs().Listen(listener)
+	ServeHTTP2(server)
 	logger.Infof("[goonsesh] goonsesh on this computer: http://localhost:%d", port)
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		logger.Warnf("[goonsesh] web app stopped on %s: %v", address, err)
@@ -241,7 +239,7 @@ func (w *WebApp) pruneBuilds(current string) {
 
 // ServeHTTP hands out the build: its files as they are, and app.html for every route of the app.
 func (w *WebApp) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
-	if r.TLS != nil {
+	if r.TLS != nil && !w.agent.Certs().OwnsName(r.TLS.ServerName) {
 		serveHTTPSExplanation(rw, r, w.agent.WebBase())
 		return
 	}

@@ -162,7 +162,24 @@ func lanCandidates() []lanCandidate {
 
 // addresses is where a browser may reach this server, the likeliest first.
 func (a *Agent) addresses() []string {
-	return addressesFrom(a.opts.PublicURL, a.opts.Port, lanCandidates())
+	return withHTTPSNames(addressesFrom(a.opts.PublicURL, a.opts.Port, lanCandidates()), a.Certs().HostFor)
+}
+
+// withHTTPSNames puts this server's https name for each home or tailnet address first (tlscert.go):
+// a browser that reaches one gets HTTP/2 and needs no exception for http. The plain addresses stay,
+// for a network whose router refuses names that point into it.
+func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
+	var named []string
+	for _, address := range list {
+		u, err := url.Parse(address)
+		if err != nil || u.Scheme != "http" {
+			continue
+		}
+		if host := hostFor(u.Hostname()); host != "" {
+			named = append(named, "https://"+net.JoinHostPort(host, u.Port()))
+		}
+	}
+	return append(named, list...)
 }
 
 // publicURL is the likeliest of them for another device, for what can only name one.
@@ -346,6 +363,15 @@ type Agent struct {
 	screenAllowed bool          // from the latest heartbeat: photos on this screen are open to the member
 	screenKnown   bool          // a heartbeat answered since this start (or the pairing ended): screenAllowed is goonsesh's word
 	beatWake      chan struct{} // a heartbeat now, not a minute from now (BeatNow)
+
+	certsOnce sync.Once
+	certs     *HomeCerts // https at home (tlscert.go)
+}
+
+// Certs is this server's https: its names and certificates (tlscert.go).
+func (a *Agent) Certs() *HomeCerts {
+	a.certsOnce.Do(func() { a.certs = newHomeCerts(a, a.DataDir()) })
+	return a.certs
 }
 
 func New(opts Options) *Agent {
@@ -588,7 +614,11 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		return err
 	}
 	var result struct {
-		Status       string      `json:"status"`
+		Status string `json:"status"`
+		TLS    *struct {
+			Domain string `json:"domain"`
+			Label  string `json:"label"`
+		} `json:"tls"`
 		Tunnel       *tunnelInfo `json:"tunnel"`
 		Fingerprints bool        `json:"fingerprints"`
 		Offered      *bool       `json:"fingerprintsOffered"`
@@ -628,6 +658,11 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	a.setTunnel(result.Tunnel)
 	a.setPeers(result.Peers, result.Screen)
+	if result.TLS != nil && validTLSLabel(result.TLS.Label) && validTLSDomain(result.TLS.Domain) {
+		a.Certs().setNames(result.TLS.Domain, result.TLS.Label)
+	} else {
+		a.Certs().setNames("", "")
+	}
 	a.mu.Lock()
 	a.lastBeat, a.lastErr, a.errKind = time.Now(), "", ""
 	a.fingerprints = result.Fingerprints

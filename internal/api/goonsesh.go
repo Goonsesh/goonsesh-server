@@ -35,6 +35,9 @@ const goonseshPrefix = "/goonsesh"
 
 const sessionTokenParam = "t"
 
+// goonseshCerts answers https on Stash's port (Server.Start); nil before startGoonsesh.
+var goonseshCerts *goonsesh.HomeCerts
+
 // startGoonsesh is the one hook in Initialize: start the pairing agent and the tunnel to the relay,
 // and put the goonsesh routes in front of Stash's router.
 func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Handler {
@@ -45,6 +48,9 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	}
 	agent := goonsesh.New(goonsesh.OptionsFromEnv(stateDir, cfg.GetPort(), build.VersionString()))
 	go agent.Run(context.Background())
+	// https at home: names and a certificate once goonsesh gives them (internal/goonsesh/tlscert.go).
+	goonseshCerts = agent.Certs()
+	go goonseshCerts.Run(context.Background())
 	tellWhereSetupIs(agent)
 	go agent.WatchUpdates(context.Background())
 	go agent.RunTunnel(context.Background(), goonsesh.TrackWatching(s.getGoonseshTunnelRoutes(agent)))

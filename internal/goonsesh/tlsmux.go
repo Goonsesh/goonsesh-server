@@ -130,6 +130,14 @@ func (c *peekedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 // data folder so a browser that was told to go on past the warning once is not asked again after
 // every start. A new one when the file is missing, unreadable or close to running out.
 func selfSignedCertificate(dataDir string) (tls.Certificate, error) {
+	if dataDir == "" || dataDir == "." {
+		// No data folder (an agent made up in a test): nothing is kept.
+		data, err := newSelfSignedPEM(time.Now())
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		return certificateFromPEM(data)
+	}
 	path := filepath.Join(dataDir, "tls", "self-signed.pem")
 	if data, err := os.ReadFile(path); err == nil {
 		if cert, err := certificateFromPEM(data); err == nil && cert.Leaf != nil && time.Until(cert.Leaf.NotAfter) > 30*24*time.Hour {
