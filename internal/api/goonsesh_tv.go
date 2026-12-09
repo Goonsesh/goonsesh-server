@@ -60,8 +60,7 @@ type goonseshTvSlot struct {
 	Start     int64  `json:"start"` // unix ms
 	End       int64  `json:"end"`
 	UpdatedAt string `json:"updatedAt,omitempty"` // names the cover's version (/goonsesh/scene/<id>/thumb?v=)
-	// The file, for a player that decides between it and the transcode (goonsesh-tv on a
-	// Raspberry Pi 3 plays H.264 up to 1080p itself, the rest transcoded).
+	// The file, for a player that decides between it and the transcode.
 	Codec  string `json:"codec,omitempty"`
 	Width  int    `json:"width,omitempty"`
 	Height int    `json:"height,omitempty"`

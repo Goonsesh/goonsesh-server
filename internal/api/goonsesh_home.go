@@ -23,7 +23,7 @@ import (
 func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[string]any {
 	board := goonseshBoard
 	board.mu.Lock()
-	last, next, every, auto, covers, tv := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv
+	last, next, every, auto, covers, tv, tvStream := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv, board.tvStream
 	stoppedAt, running := board.stoppedAt, board.running
 	held := append([]goonseshHeldFolder{}, board.held...)
 	board.mu.Unlock()
@@ -35,6 +35,9 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"autoScan":         auto,
 		"autoCovers":       covers,
 		"tv":               tv,
+		// GoonseshTV on the home network: the switch, and the address the devices there open.
+		"tvStream":    tvStream,
+		"tvStreamUrl": goonseshTvStreamURL(agent),
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
@@ -103,6 +106,7 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 		ShareTags          *bool `json:"shareTags"`
 		AutoCovers         *bool `json:"autoCovers"`
 		TV                 *bool `json:"tv"`
+		TVStream           *bool `json:"tvStream"`
 		StartAtLogin       *bool `json:"startAtLogin"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
@@ -136,6 +140,16 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+	}
+	if in.TVStream != nil {
+		if err := goonseshBoard.setTVStream(*in.TVStream); err != nil {
+			fail(err)
+			return
+		}
+	}
+	// Off (the stream, or GoonseshTV itself): what plays for the house stops now.
+	if !goonseshBoard.tvStreamEnabled() {
+		goonseshTvLive.stopAll()
 	}
 	if in.ShareTags != nil {
 		agent := goonsesh.Current()

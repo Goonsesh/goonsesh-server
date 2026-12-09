@@ -35,10 +35,10 @@ func TestTheAppsSetupScreenIsForItsOwnComputer(t *testing.T) {
 	t.Cleanup(func() { goonsesh.SetAppMode(false) })
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	handler := goonseshLocalOnly(goonseshSetupOnThisComputer(ok))
-	// What a television in the house reaches (goonsesh_tv_device.go): the local network's rule alone.
+	// What a television in the house reaches (goonsesh_tv_stream.go): the local network's rule alone.
 	device := goonseshLocalOnly(ok)
 	askDevice := func(from, host string) int {
-		req := httptest.NewRequest(http.MethodGet, goonseshPrefix+"/device/tv", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tv", nil)
 		req.Host = host
 		req = req.WithContext(context.WithValue(req.Context(), IPCtxKey, net.ParseIP(from)))
 		rec := httptest.NewRecorder()

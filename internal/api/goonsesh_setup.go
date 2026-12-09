@@ -173,8 +173,8 @@ func goonseshLocalOnly(next http.Handler) http.Handler {
 }
 
 // goonseshSetupOnThisComputer is the setup screen's own rule on top of goonseshLocalOnly: the app
-// answers it on its own computer only (see the top of this file). Only the setup — a television in
-// the house (goonsesh_tv_device.go) is another device by design and has its own key.
+// answers it on its own computer only (see the top of this file). Only the setup: GoonseshTV's stream
+// in the house (goonsesh_tv_stream.go) is for the other devices there by design.
 func goonseshSetupOnThisComputer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, err := getRequestIPFromCtx(r.Context())

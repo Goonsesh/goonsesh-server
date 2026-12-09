@@ -73,7 +73,7 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 func (s *Server) goonseshHandler(stash http.Handler, agent *goonsesh.Agent) http.Handler {
 	routes := s.getGoonseshRoutes(agent)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") {
+		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") || goonseshTvStreamPath(r.URL.Path) {
 			routes.ServeHTTP(w, r)
 			return
 		}
@@ -98,8 +98,8 @@ func (s *Server) getGoonseshRoutes(agent *goonsesh.Agent) chi.Router {
 	r.Use(goonseshCORSExceptSetup(agent))
 	s.mountGoonseshSetup(r, agent)
 	s.mountGoonseshSessionRoutes(r, agent, true)
-	// A television in the house (goonsesh_tv_device.go): here only, never through the relay.
-	s.mountGoonseshTvDeviceRoutes(r)
+	// GoonseshTV streamed in the house (goonsesh_tv_stream.go): here only, never through the relay.
+	s.mountGoonseshTvStream(r, agent)
 	return r
 }
 
@@ -204,9 +204,6 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get(goonseshPrefix+"/api/tv", goonseshTvHandler(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels", goonseshTvSaveChannel(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels/{channelId}/delete", goonseshTvDeleteChannel(repo))
-			r.Get(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceList(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceAdd(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices/{deviceId}/delete", goonseshTvDeviceRemove(agent))
 		})
 		r.Get(goonseshPrefix+"/api/entity/{entityType}/{entityId}", goonseshEntityHandler(repo))
 		r.Post(goonseshPrefix+"/api/entity/{entityType}/{entityId}/goonsesh", goonseshEntityLink(repo))
@@ -388,9 +385,13 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			"scanEveryMinutes": int(every / time.Minute),
 			"autoScan":         auto,
 			// GoonseshTV is on here (the app's switch): goonsesh.com shows the way in only then.
-			"tv":        goonseshTvOn(),
-			"job":       job,
-			"generated": goonseshGeneratedCounts(r.Context(), repo),
+			"tv": goonseshTvOn(),
+			// GoonseshTV streamed on the home network, and where (goonsesh_tv_stream.go): the guide
+			// shows the address to put into a television.
+			"tvStream":    goonseshBoard.tvStreamEnabled(),
+			"tvStreamUrl": goonseshTvStreamURL(agent),
+			"job":         job,
+			"generated":   goonseshGeneratedCounts(r.Context(), repo),
 			// Folders whose missing files wait for the member's word, and what keeps the library from
 			// working at all (goonsesh_tasks.go).
 			"held":     held,

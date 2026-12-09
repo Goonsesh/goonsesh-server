@@ -444,6 +444,13 @@
     // GoonseshTV is on until switched off; a computer showing another one's library has none.
     $("set-tv").checked = home.tv !== false;
     $("set-tv-row").hidden = !!home.libraryOf;
+    // GoonseshTV on the home network: off until switched on, and only with GoonseshTV on.
+    const tvStreamOffered = !home.libraryOf && home.tv !== false;
+    const tvStreaming = tvStreamOffered && home.tvStream === true && !!home.tvStreamUrl;
+    $("set-tv-stream-row").hidden = !tvStreamOffered;
+    $("set-tv-stream").checked = tvStreamOffered && home.tvStream === true;
+    $("set-tv-stream-slot").hidden = !tvStreaming;
+    if (tvStreaming && $("set-tv-stream-url").value !== home.tvStreamUrl) $("set-tv-stream-url").value = home.tvStreamUrl;
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -1406,6 +1413,18 @@
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
   $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
   $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
+  $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
+  $("set-tv-stream-copy").addEventListener("click", async () => {
+    const url = $("set-tv-stream-url").value;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch (_) {
+      $("set-tv-stream-url").select();
+      document.execCommand("copy");
+    }
+    text("set-tv-stream-copy", "Copied");
+    setTimeout(() => text("set-tv-stream-copy", "Copy"), 2000);
+  });
   $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
   $("set-hashes-info").addEventListener("click", (event) => {
     const open = $("set-hashes-more").hidden;
