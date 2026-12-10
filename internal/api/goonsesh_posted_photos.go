@@ -109,6 +109,19 @@ func (p *goonseshPostedPhotos) of(imageID int) *goonseshPostedRef {
 	return &goonseshPostedRef{PostID: found.PostID, Index: found.Index}
 }
 
+// foundImageIDs are the pictures a public post on goonsesh shows, for the albums' "Found on goonsesh".
+func (p *goonseshPostedPhotos) foundImageIDs() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]int, 0, len(p.state.Found))
+	for key := range p.state.Found {
+		if id, err := strconv.Atoi(key); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // isPosted says, for the gallery filter, whether a picture is posted.
 func (p *goonseshPostedPhotos) isPosted(imageID int) bool {
 	p.mu.Lock()

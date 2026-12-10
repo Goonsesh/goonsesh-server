@@ -2,6 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
 	"strconv"
 	"testing"
 
@@ -77,5 +82,76 @@ func TestGoonseshGalleryPostedFilter(t *testing.T) {
 	}
 	if ids, count, _ := list("no", 2, 1); count != 2 || !same(ids, []int{photos[2]}) {
 		t.Errorf("posted=no, second page of one: %v (%d)", ids, count)
+	}
+}
+
+// "Found on goonsesh" on the albums overview keeps only the albums with a posted picture, counts and
+// pages only those, and says "found": true; without it the overview is unchanged.
+func TestGoonseshAlbumsFoundFilter(t *testing.T) {
+	lib := newCoverLibrary(t)
+	first := lib.gallery(lib.scene(0))
+	firstPhotos := lib.photos(first, [2]int{1600, 1200}, [2]int{1600, 1200})
+	plain := lib.gallery(lib.scene(0))
+	lib.photos(plain, [2]int{1600, 1200})
+	last := lib.gallery(lib.scene(0))
+	lastPhotos := lib.photos(last, [2]int{1600, 1200})
+
+	goonseshPosted.mu.Lock()
+	saved := goonseshPosted.state
+	goonseshPosted.state = goonseshPostedState{Found: map[string]goonseshPostedFound{
+		strconv.Itoa(firstPhotos[1]): {PostID: "postA", Hash: "00000000000000ff"},
+		strconv.Itoa(lastPhotos[0]):  {PostID: "postB", Hash: "ff00000000000000"},
+	}}
+	goonseshPosted.mu.Unlock()
+	defer func() {
+		goonseshPosted.mu.Lock()
+		goonseshPosted.state = saved
+		goonseshPosted.mu.Unlock()
+	}()
+
+	type answer struct {
+		Galleries []goonseshAlbum `json:"galleries"`
+		Total     int             `json:"total"`
+		Found     *bool           `json:"found"`
+	}
+	list := func(query string) ([]int, answer) {
+		rec := httptest.NewRecorder()
+		goonseshAlbums(lib.repo)(rec, httptest.NewRequest(http.MethodGet, "/goonsesh/api/galleries?"+query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d %s", query, rec.Code, rec.Body.String())
+		}
+		var got answer
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var ids []int
+		for _, album := range got.Galleries {
+			ids = append(ids, album.ID)
+		}
+		return ids, got
+	}
+	sorted := func(ids []int) []int {
+		out := append([]int(nil), ids...)
+		sort.Ints(out)
+		return out
+	}
+
+	if ids, got := list("found=1"); got.Total != 2 || got.Found == nil || !*got.Found || fmt.Sprint(sorted(ids)) != fmt.Sprint([]int{first, last}) {
+		t.Fatalf("found=1: %v total %d found %v, want albums %d and %d", ids, got.Total, got.Found, first, last)
+	}
+	one, got := list("found=1&per_page=1&page=1")
+	two, _ := list("found=1&per_page=1&page=2")
+	if got.Total != 2 || len(one) != 1 || len(two) != 1 || fmt.Sprint(sorted(append(one, two...))) != fmt.Sprint([]int{first, last}) {
+		t.Errorf("found=1, a page of one: %v then %v (total %d)", one, two, got.Total)
+	}
+	if ids, got := list(""); got.Total != 3 || len(ids) != 3 || got.Found != nil {
+		t.Errorf("without found: %v total %d found %v", ids, got.Total, got.Found)
+	}
+
+	goonseshPosted.mu.Lock()
+	goonseshPosted.state = goonseshPostedState{}
+	goonseshPosted.mu.Unlock()
+	if ids, got := list("found=1"); got.Total != 0 || len(ids) != 0 || got.Found == nil {
+		t.Errorf("nothing posted: %v total %d found %v", ids, got.Total, got.Found)
 	}
 }
