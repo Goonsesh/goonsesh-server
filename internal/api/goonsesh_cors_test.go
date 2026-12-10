@@ -94,12 +94,14 @@ func TestSigningInAndTheLibraryOpenGoonseshOnThisComputerInAnyBrowser(t *testing
 		loopback          bool
 		host, want        string
 	}{
+		// Signing in is on goonsesh.com, where the member is signed in already; the page is told
+		// where goonsesh as this computer serves it is, for its fallback.
 		{"this computer, signing in", "https://goonsesh.com/mylibrary?connect=abc", "signin", true, "localhost",
-			"http://localhost:9978/mylibrary?connect=abc"},
+			"https://goonsesh.com/mylibrary?computerHere=http%3A%2F%2Flocalhost%3A9978&connect=abc"},
 		{"this computer, the library", "https://goonsesh.com/mylibrary", "library", true, "localhost",
 			"http://localhost:9978/mylibrary"},
 		{"a phone at home, at the address it reached the server by", "https://goonsesh.com/mylibrary?connect=abc", "signin", false, "192.168.7.7",
-			"http://192.168.7.7:9978/mylibrary?connect=abc"},
+			"https://goonsesh.com/mylibrary?computerHere=http%3A%2F%2F192.168.7.7%3A9978&connect=abc"},
 		// A Host header can say anything: only this computer's own addresses get the link.
 		{"a host that is not this computer", "https://goonsesh.com/mylibrary?connect=abc", "signin", false, "evil.example",
 			"https://goonsesh.com/mylibrary?connect=abc"},

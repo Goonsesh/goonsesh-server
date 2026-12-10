@@ -525,10 +525,11 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 	}
 }
 
-// onThisComputer moves a goonsesh.com address for signing in or the library to the web app this
-// server hands out itself, at the address the setup screen was opened by: localhost on this computer,
-// its home network address from another device. goonsesh.com when the web app is off or that host is
-// not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
+// onThisComputer picks where Sign in, My Library and Update open: goonsesh.com for signing in, and for
+// the rest where goonsesh.com reaches this computer by name (NamedReach), with the address of the web
+// app this server hands out itself attached for the page's fallback; else that web app, at the address
+// the setup screen was opened by (localhost here, the home network address from another device).
+// goonsesh.com as it is when the web app is off or that host is not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
 // lead.
 func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, host string) string {
 	if url == "" || target != "signin" && target != "library" && target != "update" && target != "screen" || !strings.HasPrefix(url, agent.WebBase()) {
@@ -544,7 +545,9 @@ func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, ho
 	// goonsesh.com itself where it reaches this computer by name over https: the member uses goonsesh
 	// at its one address. The page is told where goonsesh as this computer serves it is, for when this
 	// browser refuses to reach the computer after all (a permission said no): then it offers that.
-	if agent.NamedReach() == "ok" {
+	// Signing in always: connecting is goonsesh's business alone (its callables, no request to this
+	// computer), and the member is usually signed in on goonsesh.com already, never on this copy.
+	if target == "signin" || agent.NamedReach() == "ok" {
 		return withComputerHere(url, local, agent.Status().ServerID)
 	}
 	return local + strings.TrimPrefix(url, agent.WebBase())
