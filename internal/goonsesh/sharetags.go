@@ -63,10 +63,10 @@ func (a *Agent) SetShareTags(on bool) error {
 	return nil
 }
 
-// FingerprintsOffered: recognising videos is open to this member (a beta), as of the latest
-// heartbeat. False before the first, and from a goonsesh that does not say.
+// FingerprintsOffered: the app shows the "Share tags" switch — whenever this computer is paired.
+// (It was a beta of the account; that is gone.)
 func (a *Agent) FingerprintsOffered() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.state != nil && a.fpOffered
+	return a.state != nil
 }
