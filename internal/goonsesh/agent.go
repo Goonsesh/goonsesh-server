@@ -189,6 +189,18 @@ func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
 	return append(named, list...)
 }
 
+// HTTPSAddresses: this computer's names over https for the other devices at home (the settings show
+// them), none while there is no certificate. Not this computer's own 127-0-0-1 name.
+func (a *Agent) HTTPSAddresses() []string {
+	var named []string
+	for _, address := range a.addresses() {
+		if strings.HasPrefix(address, "https://") && !strings.HasPrefix(address, "https://127-0-0-1.") {
+			named = append(named, address)
+		}
+	}
+	return named
+}
+
 // publicURL is the likeliest of them for another device, for what can only name one: a plain
 // address, which a member can type and which works behind a router that refuses names pointing
 // into the home network (HTTPSFor gives the name for it).

@@ -206,6 +206,10 @@ func TestRateLimitIsShownWithItsRetry(t *testing.T) {
 	if retry, _ := certRateLimited(limited("2592000"), now); retry.Sub(now) != certLimitWaitMax {
 		t.Fatalf("a month is capped: %v", retry.Sub(now))
 	}
+	goonsesh := fmt.Errorf("dns answer: %w", fmt.Errorf("home_server_acme: limited:%d (RESOURCE_EXHAUSTED)", now.Add(3*time.Hour).UnixMilli()))
+	if retry, ok := certRateLimited(goonsesh, now); !ok || retry.Sub(now).Round(time.Second) != 3*time.Hour {
+		t.Fatalf("goonsesh's own limit: %v %v", retry.Sub(now), ok)
+	}
 	if _, ok := certRateLimited(errors.New("dns answer: timeout"), now); ok {
 		t.Fatal("another failure taken for the limit")
 	}

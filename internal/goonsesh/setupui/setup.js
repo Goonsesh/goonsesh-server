@@ -374,6 +374,28 @@
     return { text: "Setting up the secure connection (HTTPS)…" };
   }
 
+  // Settings: the certificate and this computer's names, the names folded away (long, and only
+  // needed to type one into a device by hand: goonsesh.com/tv finds them by itself).
+  function renderHttpsSetting() {
+    const https = state.https;
+    $("set-https-row").hidden = !https;
+    if (!https) return;
+    const line = httpsLine(https);
+    const until = https.state === "ok" && https.notAfter
+      ? `On, valid until ${new Date(https.notAfter).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}. Renews by itself.`
+      : line.text;
+    text("set-https-note", until);
+    const addresses = state.httpsAddresses || [];
+    $("set-https-more").hidden = !addresses.length;
+    const list = $("set-https-list");
+    list.textContent = "";
+    for (const address of addresses) {
+      const item = document.createElement("li");
+      item.textContent = address;
+      list.appendChild(item);
+    }
+  }
+
   function renderHome() {
     const home = state.home || {};
     const offline = !!state.agentError;
@@ -521,6 +543,7 @@
     $("set-disconnect").classList.toggle("pill--danger", confirming === "disconnect");
     $("set-disconnect-note").hidden = confirming !== "disconnect";
 
+    renderHttpsSetting();
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
     $("set-check").disabled = checking;

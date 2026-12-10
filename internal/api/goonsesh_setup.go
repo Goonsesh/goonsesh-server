@@ -292,6 +292,9 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			// Where the app lives once its window is closed.
 			"trayPlace": trayPlace(),
 			"update":    agent.Update(),
+			// The https certificate and this computer's names (settings, "Secure connection").
+			"https":          agent.Certs().Status(),
+			"httpsAddresses": agent.HTTPSAddresses(),
 			// This screen is on the server's own computer: the server opens the browser for signing in.
 			"onThisComputer": requestIsLoopback(r),
 			"job":            currentSetupJob(mgr),

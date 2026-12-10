@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -241,8 +242,19 @@ const (
 	certLimitWaitMax     = 7 * 24 * time.Hour
 )
 
-// certRateLimited: whether the order failed on the CA's rate limit, and when to try again.
+// goonsesh's own "not yet" (home_server_acme: limited:<epoch ms>): the week's certificates are
+// spoken for, and a member's further computers wait while newcomers get theirs.
+var goonseshLimited = regexp.MustCompile(`limited:(\d{12,14})`)
+
+// certRateLimited: whether the order failed on the CA's rate limit or goonsesh's share of it, and
+// when to try again.
 func certRateLimited(err error, now time.Time) (time.Time, bool) {
+	if match := goonseshLimited.FindStringSubmatch(err.Error()); match != nil {
+		if ms, parseErr := strconv.ParseInt(match[1], 10, 64); parseErr == nil {
+			wait := min(max(time.UnixMilli(ms).Sub(now), certLimitWaitMin), certLimitWaitMax)
+			return now.Add(wait), true
+		}
+	}
 	var problem *acme.Error
 	if !errors.As(err, &problem) {
 		return time.Time{}, false
