@@ -71,6 +71,9 @@ type HomeCerts struct {
 	// The last order that failed, for goonsesh's admin overview (Status): cleared by one that worked.
 	failure  string
 	failedAt time.Time
+	// When the CA said its limit is reached (Let's Encrypt: 50 new certificates a week for all of
+	// goonsesh.net): the next try, shown in this app's window and on goonsesh's overview.
+	retryAt time.Time
 
 	// The DNS-01 answer and the wait for it: goonsesh and a public resolver; a test CA in tests.
 	answer     func(ctx context.Context, action string, values []string) error
@@ -200,6 +203,9 @@ func (c *HomeCerts) Run(ctx context.Context) {
 			if err != nil {
 				logger.Warnf("[goonsesh] https certificate: %v", err)
 				wait = certRetryAfterFailure
+				if retry, limited := certRateLimited(err, time.Now()); limited {
+					wait = time.Until(retry)
+				}
 			} else {
 				logger.Infof("[goonsesh] https certificate for *%s", c.Suffix())
 			}
@@ -217,10 +223,39 @@ func (c *HomeCerts) noteOrder(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err == nil {
-		c.failure, c.failedAt = "", time.Time{}
+		c.failure, c.failedAt, c.retryAt = "", time.Time{}, time.Time{}
 		return
 	}
-	c.failure, c.failedAt = shortFailure(err), time.Now()
+	now := time.Now()
+	c.failure, c.failedAt, c.retryAt = shortFailure(err), now, time.Time{}
+	if retry, limited := certRateLimited(err, now); limited {
+		c.retryAt = retry
+	}
+}
+
+// Bounds of the wait after the CA's "limit reached": its Retry-After, else a day (the weekly limit
+// refills a certificate every few hours, so one of the next tries gets through).
+const (
+	certLimitWaitDefault = 24 * time.Hour
+	certLimitWaitMin     = 15 * time.Minute
+	certLimitWaitMax     = 7 * 24 * time.Hour
+)
+
+// certRateLimited: whether the order failed on the CA's rate limit, and when to try again.
+func certRateLimited(err error, now time.Time) (time.Time, bool) {
+	var problem *acme.Error
+	if !errors.As(err, &problem) {
+		return time.Time{}, false
+	}
+	wait, limited := acme.RateLimit(problem)
+	if !limited {
+		return time.Time{}, false
+	}
+	if wait <= 0 {
+		wait = certLimitWaitDefault
+	}
+	wait = min(max(wait, certLimitWaitMin), certLimitWaitMax)
+	return now.Add(wait), true
 }
 
 // What goonsesh's overview shows of an error: its first line, short, never a key or a token (the
@@ -254,6 +289,9 @@ func (c *HomeCerts) Status() map[string]any {
 	if c.failure != "" {
 		status["error"] = c.failure
 		status["failedAt"] = c.failedAt.UnixMilli()
+	}
+	if !c.retryAt.IsZero() {
+		status["retryAt"] = c.retryAt.UnixMilli()
 	}
 	return status
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/acme"
 )
 
 func TestWithHTTPSNamesPutsNamesFirst(t *testing.T) {
@@ -181,6 +184,42 @@ func TestStatusForTheHeartbeat(t *testing.T) {
 	}
 	if long := shortFailure(errors.New(strings.Repeat("x", 400))); len(long) != 160 {
 		t.Errorf("error not cut: %d", len(long))
+	}
+}
+
+func TestRateLimitIsShownWithItsRetry(t *testing.T) {
+	now := time.Now()
+	limited := func(retryAfter string) error {
+		header := http.Header{}
+		if retryAfter != "" {
+			header.Set("Retry-After", retryAfter)
+		}
+		return fmt.Errorf("order: %w", &acme.Error{StatusCode: 429, ProblemType: "urn:ietf:params:acme:error:rateLimited",
+			Detail: "too many certificates (50) already issued for \"goonsesh.net\"", Header: header})
+	}
+	if retry, ok := certRateLimited(limited("7200"), now); !ok || retry.Sub(now) != 2*time.Hour {
+		t.Fatalf("Retry-After of two hours: %v %v", retry, ok)
+	}
+	if retry, ok := certRateLimited(limited(""), now); !ok || retry.Sub(now) != certLimitWaitDefault {
+		t.Fatalf("no Retry-After: %v", retry.Sub(now))
+	}
+	if retry, _ := certRateLimited(limited("2592000"), now); retry.Sub(now) != certLimitWaitMax {
+		t.Fatalf("a month is capped: %v", retry.Sub(now))
+	}
+	if _, ok := certRateLimited(errors.New("dns answer: timeout"), now); ok {
+		t.Fatal("another failure taken for the limit")
+	}
+
+	agent := &Agent{opts: Options{StatePath: filepath.Join(t.TempDir(), "state.json")}}
+	certs := agent.Certs()
+	certs.setNames("goonsesh.net", "abcdefghijklmnop")
+	certs.noteOrder(limited("3600"))
+	if got := certs.Status(); got["state"] != "failing" || got["retryAt"] == nil {
+		t.Fatalf("limited: %v", got)
+	}
+	certs.noteOrder(errors.New("validation: timeout"))
+	if got := certs.Status(); got["retryAt"] != nil {
+		t.Fatalf("another failure keeps the retry: %v", got)
 	}
 }
 

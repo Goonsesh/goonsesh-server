@@ -361,6 +361,19 @@
     box.hidden = !rows.length;
   }
 
+  // The https certificate (tlscert.go Status): nothing while goonsesh has not given this computer
+  // names. Without one, videos still play over plain http; Chrome then plays fewer screens at once.
+  function httpsLine(https) {
+    if (!https) return null;
+    if (https.state === "ok") return { text: "Secure connection (HTTPS) is on." };
+    if (https.retryAt) {
+      const day = new Date(https.retryAt).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+      return { notice: true, text: `Secure connection (HTTPS) comes later: goonsesh's weekly limit for new certificates is reached. This computer gets one by ${day}. Until then videos play over a plain connection.` };
+    }
+    if (https.state === "failing") return { notice: true, text: "Secure connection (HTTPS) could not be set up yet. Videos play over a plain connection, the server tries again in a few hours." };
+    return { text: "Setting up the secure connection (HTTPS)…" };
+  }
+
   function renderHome() {
     const home = state.home || {};
     const offline = !!state.agentError;
@@ -372,6 +385,11 @@
     const problem = (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
     $("home-problem").hidden = !problem;
     if (problem) text("home-problem", problem);
+
+    const https = httpsLine(home.https);
+    $("home-https").hidden = !https;
+    $("home-https").className = https && https.notice ? "notice" : "text";
+    if (https) text("home-https", https.text);
 
     const update = (checked && checked.update) || state.update;
     $("home-update").hidden = !update;

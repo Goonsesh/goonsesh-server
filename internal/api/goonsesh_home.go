@@ -51,6 +51,8 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"unreadable": goonseshUnreadables.list(),
 		// Hashing for goonsesh: what goonsesh asks for (the switch on goonsesh.com's computer page),
 		// whether this computer holds it back, and how far it is.
+		// The https certificate (tlscert.go): nil while goonsesh has not given this computer names.
+		"https":              agent.Certs().Status(),
 		"fingerprintsWanted": agent.SharesFingerprints(),
 		"fingerprintsPaused": goonseshFingerprints.isPaused(),
 		"fingerprints":       goonseshFingerprints.counts(scenes),
