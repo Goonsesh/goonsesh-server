@@ -412,6 +412,7 @@ type Agent struct {
 	beatWake      chan struct{} // a heartbeat now, not a minute from now (BeatNow)
 
 	certsOnce sync.Once
+	reach     namedReach // whether goonsesh.com reaches this server by name (named_reach.go)
 	certs     *HomeCerts // https at home (tlscert.go)
 }
 
@@ -683,6 +684,11 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// How its https certificate stands (tlscert.go), for goonsesh's admin overview.
 	if status := a.Certs().Status(); status != nil {
+		// Whether this computer's router answers the names: where it refuses them, the member's
+		// browser reaches this server only by plain address or as goonsesh served from here.
+		if reach := a.NamedReach(); reach != "" {
+			status["names"] = reach
+		}
 		beat["tls"] = status
 	}
 	err = a.call(ctx, "home_server_heartbeat", beat, &result)

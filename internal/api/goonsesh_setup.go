@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -540,7 +541,29 @@ func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, ho
 	if local == "" {
 		return url
 	}
+	// goonsesh.com itself where it reaches this computer by name over https: the member uses goonsesh
+	// at its one address. The page is told where goonsesh as this computer serves it is, for when this
+	// browser refuses to reach the computer after all (a permission said no): then it offers that.
+	if agent.NamedReach() == "ok" {
+		return withComputerHere(url, local, agent.Status().ServerID)
+	}
 	return local + strings.TrimPrefix(url, agent.WebBase())
+}
+
+// withComputerHere adds goonsesh as this computer serves it to a goonsesh.com address (computerHere,
+// and the server's id where it has one), for the page's fallback.
+func withComputerHere(address, local, serverID string) string {
+	u, err := neturl.Parse(address)
+	if err != nil {
+		return address
+	}
+	query := u.Query()
+	query.Set("computerHere", local)
+	if serverID != "" {
+		query.Set("computerHereId", serverID)
+	}
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 // requestHostname is the host the browser asked for, without the port.
