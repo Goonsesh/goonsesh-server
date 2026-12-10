@@ -79,7 +79,8 @@ func footage(r *http.Request) bool {
 		return false
 	}
 	path := r.URL.Path
-	return strings.Contains(path, "/stream") || strings.HasSuffix(path, "/download") || strings.HasSuffix(path, "/clip.mp4")
+	return strings.Contains(path, "/stream") || strings.HasSuffix(path, "/download") || strings.HasSuffix(path, "/clip.mp4") ||
+		strings.HasPrefix(path, "/tv/") // GoonseshTV streamed in the house (internal/api/goonsesh_tv_stream.go)
 }
 
 // TrackWatching notes when videos are being served, so the server does not start again under

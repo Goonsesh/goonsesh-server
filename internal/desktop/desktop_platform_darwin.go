@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 
-	gosxnotifier "github.com/feederbox826/gosx-notifier"
 	"github.com/stashapp/stash/pkg/logger"
 )
 
@@ -21,17 +20,22 @@ func isServerDockerized() bool {
 	return false
 }
 
+// A notification through macOS itself (2026-12-09). gosx-notifier unpacked a helper app into the
+// temp folder when the program loaded and ended the program (log.Fatalf) where it could not: the
+// app then quit at every start without a word in its log.
 func sendNotification(notificationTitle string, notificationText string) {
-	notification := gosxnotifier.NewNotification(notificationText)
-	notification.Title = notificationTitle
-	notification.AppIcon = getIconPath()
-	notification.Open = getServerURL("")
-	notification.Sender = "cc.stashapp.stash"
-	err := notification.Push()
-
-	if err != nil {
+	if err := notificationCommand(notificationTitle, notificationText).Run(); err != nil {
 		logger.Errorf("Could not send MacOS notification: %s", err.Error())
 	}
+}
+
+// notificationCommand hands the words to AppleScript as arguments, never as part of the script.
+func notificationCommand(title string, text string) *exec.Cmd {
+	return exec.Command("osascript",
+		"-e", "on run argv",
+		"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+		"-e", "end run",
+		title, text)
 }
 
 func revealInFileManager(path string, _ os.FileInfo) error {

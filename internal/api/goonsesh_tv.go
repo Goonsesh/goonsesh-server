@@ -18,7 +18,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/stashapp/stash/internal/goonsesh"
 	"github.com/stashapp/stash/internal/manager/config"
+	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
 	"github.com/stashapp/stash/pkg/txn"
 )
@@ -36,13 +38,15 @@ import (
 // is not cut — and a channel whose filter changes is planned anew.
 
 const (
-	goonseshTvMaxChannels = 10
-	goonseshTvAllID       = "all"
-	goonseshTvKeepDays    = 3
-	goonseshTvNameMax     = 40
+	goonseshTvAllID    = "all"
+	goonseshTvKeepDays = 3
+	goonseshTvNameMax  = 40
 	// A day of very short clips stops here, off the air until midnight: a plan stays a file of a
 	// few hundred kilobytes (a day of half-hour scenes is some fifty).
 	goonseshTvMaxSlots = 4000
+	// A member's first channels: a studio with at least this many videos (goonseshTvSeedChannels).
+	goonseshTvSeedMin      = 10
+	goonseshTvSeedChannelN = 2
 )
 
 // The filter keys a channel may keep: the scenes' filter (goonseshSceneQueryFrom, goonseshApplyMarks).
@@ -60,8 +64,7 @@ type goonseshTvSlot struct {
 	Start     int64  `json:"start"` // unix ms
 	End       int64  `json:"end"`
 	UpdatedAt string `json:"updatedAt,omitempty"` // names the cover's version (/goonsesh/scene/<id>/thumb?v=)
-	// The file, for a player that decides between it and the transcode (goonsesh-tv on a
-	// Raspberry Pi 3 plays H.264 up to 1080p itself, the rest transcoded).
+	// The file, for a player that decides between it and the transcode.
 	Codec  string `json:"codec,omitempty"`
 	Width  int    `json:"width,omitempty"`
 	Height int    `json:"height,omitempty"`
@@ -124,6 +127,42 @@ func goonseshTvChannels() ([]goonseshTvChannel, error) {
 	}
 	channels[0].Filter = ""
 	return channels, nil
+}
+
+// goonseshTvSeedChannels makes a member's first channels (a new member gets two example
+// channels next to Everything, two studios common in libraries, e.g. Brazzers TV; where the library
+// has no such studio, none is made): the two studios with the most videos, each
+// with at least goonseshTvSeedMin, as "<Studio> TV". Once: the list is kept from then on like one
+// the member made, and a channel deleted stays deleted. A library without such studios gets none,
+// and is asked again until it has (one still scanning). With goonseshTvMu held, in a transaction.
+func goonseshTvSeedChannels(ctx context.Context, repo models.Repository) {
+	if _, err := os.Stat(filepath.Join(goonseshTvDir(), "channels.json")); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	sort, direction, perPage := "scenes_count", models.SortDirectionEnumDesc, goonseshTvSeedChannelN
+	studios, _, err := repo.Studio.Query(ctx, nil, &models.FindFilterType{Sort: &sort, Direction: &direction, PerPage: &perPage})
+	if err != nil {
+		return
+	}
+	channels := []goonseshTvChannel{{ID: goonseshTvAllID, Name: "Everything"}}
+	for _, studio := range studios {
+		if goonseshSceneCount(ctx, repo, goonseshNameCriterion("studio", studio.ID)) < goonseshTvSeedMin {
+			continue
+		}
+		name := []rune(cleanGoonseshName(studio.Name) + " TV")
+		if len(name) > goonseshTvNameMax {
+			name = name[:goonseshTvNameMax]
+		}
+		id := make([]byte, 4)
+		_, _ = rand.Read(id)
+		channels = append(channels, goonseshTvChannel{ID: hex.EncodeToString(id), Name: string(name), Filter: goonseshTvCleanFilter("studio=" + strconv.Itoa(studio.ID))})
+	}
+	if len(channels) == 1 {
+		return
+	}
+	if err := goonseshTvWriteJSON("channels.json", channels); err != nil {
+		logger.Warnf("[goonsesh] GoonseshTV: first channels: %v", err)
+	}
 }
 
 // goonseshTvCleanFilter keeps of a filter what a channel may hold, in a fixed order.
@@ -315,14 +354,14 @@ func writeGoonseshTv(w http.ResponseWriter, r *http.Request, repo models.Reposit
 			at = day.Add(12 * time.Hour)
 		}
 	}
-	channels, err := goonseshTvChannels()
-	if err != nil {
-		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
+	var channels []goonseshTvChannel
 	var plan *goonseshTvPlan
 	if err := txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+		goonseshTvSeedChannels(ctx, repo)
 		var err error
+		if channels, err = goonseshTvChannels(); err != nil {
+			return err
+		}
 		plan, err = goonseshTvPlanFor(ctx, repo, channels, at)
 		return err
 	}); err != nil {
@@ -330,9 +369,11 @@ func writeGoonseshTv(w http.ResponseWriter, r *http.Request, repo models.Reposit
 		return
 	}
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{
-		"channels": channels, "maxChannels": goonseshTvMaxChannels,
-		"date": plan.Date, "start": plan.Start, "end": plan.End, "plan": plan.Channels,
+		"channels": channels,
+		"date":     plan.Date, "start": plan.Start, "end": plan.End, "plan": plan.Channels,
 		"now": time.Now().UnixMilli(),
+		// The stream on the home network: on or off, its address, the channel it plays.
+		"stream": goonseshTvStreamState(goonsesh.Current(), channels),
 	})
 }
 
@@ -345,7 +386,7 @@ func goonseshTvHandler(repo models.Repository) http.HandlerFunc {
 }
 
 // goonseshTvSaveChannel adds a channel ({"name": "BrazzersTV", "filter": "studio=4"}) or changes
-// one ({"id": …}); "everything" takes a new name only. At most goonseshTvMaxChannels.
+// one ({"id": …}); "everything" takes a new name only. As many as the member likes (no fixed limit).
 func goonseshTvSaveChannel(repo models.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in goonseshTvChannel
@@ -373,9 +414,6 @@ func goonseshTvSaveChannel(repo models.Repository) http.HandlerFunc {
 		switch {
 		case in.ID != "" && at < 0:
 			writeGoonseshJSON(w, http.StatusNotFound, map[string]string{"error": "no such channel"})
-			return
-		case at < 0 && len(channels) >= goonseshTvMaxChannels:
-			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "at most 10 channels"})
 			return
 		case at < 0:
 			id := make([]byte, 4)

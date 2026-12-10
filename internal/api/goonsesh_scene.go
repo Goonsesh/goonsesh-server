@@ -64,6 +64,10 @@ type goonseshSceneDetail struct {
 	LastPlayedAt   string             `json:"lastPlayedAt,omitempty"`
 	Organized      bool               `json:"organized"`
 	Files          []goonseshFileInfo `json:"files"`
+	// Who gave it its cover, when somebody did: "member" (the owner chose it) or "photo" (one of its
+	// photo sets did, goonsesh_covers.go); empty while it is the scan's own frame. A copy into the
+	// cloud takes such a cover along.
+	CoverBy string `json:"coverBy,omitempty"`
 	goonseshSceneHistory
 }
 
@@ -79,6 +83,7 @@ func goonseshSceneDetailFor(ctx context.Context, repo models.Repository, scene *
 		detail.ProductionDate = scene.ProductionDate.String()
 	}
 	detail.Galleries = goonseshSceneGalleries(ctx, repo, scene)
+	detail.CoverBy = goonseshSceneCoverBy(ctx, repo, scene)
 	detail.goonseshSceneHistory = goonseshHistoryFor(ctx, repo, scene)
 	if detail.PlayCount, err = repo.Scene.CountViews(ctx, scene.ID); err != nil {
 		return detail, err
