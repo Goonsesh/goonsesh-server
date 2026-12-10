@@ -5,7 +5,8 @@
 #   production  goonsesh.com — the build members download (default)
 #   preview     the REAL goonsesh backend (gs-api, sign-in, pairing), but the /mylibrary page from a
 #               goonsesh dev server on http://localhost:3000 (`npm run dev:prod` in the goonsesh repo),
-#               for testing before the page ships.
+#               for testing before the page ships. goonsesh on this computer (localhost:9978) is that
+#               dev server passed through live: a change shows at once, hot reload included.
 #   sim         everything local: the simulation (functions/sim/web.sh in the goonsesh repo: API
 #               127.0.0.1:27565, web localhost:3001, sign-in on the Auth emulator 127.0.0.1:27561)
 TARGET="${TARGET:-production}"
@@ -16,11 +17,11 @@ TARGET_SUFFIX=""
 case "$TARGET" in
   production) ;;
   preview)
-    GOONSESH_LDFLAGS="-X '$GOONSESH_PKG.defaultWebBase=http://localhost:3000'"
+    GOONSESH_LDFLAGS="-X '$GOONSESH_PKG.defaultWebBase=http://localhost:3000' -X '$GOONSESH_PKG.defaultWebAppLive=1'"
     TARGET_SUFFIX="-preview"
     ;;
   sim)
-    GOONSESH_LDFLAGS="-X '$GOONSESH_PKG.defaultAPIBase=http://127.0.0.1:27565' -X '$GOONSESH_PKG.defaultWebBase=http://localhost:3001' -X '$GOONSESH_PKG.defaultAllowedOrigin=http://localhost:3001'"
+    GOONSESH_LDFLAGS="-X '$GOONSESH_PKG.defaultAPIBase=http://127.0.0.1:27565' -X '$GOONSESH_PKG.defaultWebBase=http://localhost:3001' -X '$GOONSESH_PKG.defaultAllowedOrigin=http://localhost:3001' -X '$GOONSESH_PKG.defaultWebAppLive=1'"
     TARGET_SUFFIX="-sim"
     ;;
   *) echo "unknown TARGET=$TARGET (production | preview | sim)" >&2; exit 1 ;;

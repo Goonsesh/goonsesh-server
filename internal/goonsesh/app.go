@@ -62,6 +62,13 @@ func AttachShowWindow(show func()) {
 	windowMu.Unlock()
 }
 
+// CanShowWindow: there is a window to bring up (the desktop app; not a server running on its own).
+func CanShowWindow() bool {
+	windowMu.RLock()
+	defer windowMu.RUnlock()
+	return showWindow != nil
+}
+
 // ShowWindow brings the app's window up (a second start asked for it). False when there is none.
 func ShowWindow() bool {
 	windowMu.RLock()
@@ -129,4 +136,39 @@ func SetStartAtLogin(on bool) error {
 		return errors.New("this is not the desktop app")
 	}
 	return set(on)
+}
+
+// The system's own folder dialog (Finder, Explorer, the Linux file chooser) in place of the setup
+// window's folder list (picking a folder in the dialog members already know is simpler than a
+// list). Only the desktop app has one; a browser tab keeps the list, as the folders it shows are on
+// the server's computer.
+var (
+	folderPickerMu sync.RWMutex
+	folderPicker   func(title, start string, hidden bool) (string, error)
+)
+
+// AttachFolderPicker is called by the desktop app with its dialog. pick answers "" when the member
+// cancelled; hidden shows hidden folders (Stash keeps its own in ~/.stash).
+func AttachFolderPicker(pick func(title, start string, hidden bool) (string, error)) {
+	folderPickerMu.Lock()
+	folderPicker = pick
+	folderPickerMu.Unlock()
+}
+
+// CanPickFolder: whether there is a system folder dialog to open.
+func CanPickFolder() bool {
+	folderPickerMu.RLock()
+	defer folderPickerMu.RUnlock()
+	return folderPicker != nil
+}
+
+// PickFolder opens the system folder dialog and waits for the member. "" when cancelled.
+func PickFolder(title, start string, hidden bool) (string, error) {
+	folderPickerMu.RLock()
+	pick := folderPicker
+	folderPickerMu.RUnlock()
+	if pick == nil {
+		return "", errors.New("no folder dialog here")
+	}
+	return pick(title, start, hidden)
 }

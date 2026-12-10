@@ -39,11 +39,12 @@ const (
 
 // goonseshCoverChoices are the photos of a set (in its order) a cover may be taken from: the landscape
 // ones of its last third. When the last third has none: the last third of the landscape ones it has.
+// Never a clip: its still is no photo of the owner's.
 func goonseshCoverChoices(photos []goonseshGalleryImage) []int {
 	var landscape, lastThird []int
 	start := len(photos) * 2 / 3
 	for i, photo := range photos {
-		if photo.Width <= photo.Height || photo.Width < goonseshCoverMinWidth {
+		if photo.Clip || photo.Width <= photo.Height || photo.Width < goonseshCoverMinWidth {
 			continue
 		}
 		landscape = append(landscape, photo.ID)
@@ -93,6 +94,25 @@ func goonseshCoverMark(fields map[string]interface{}) string {
 // goonseshCoverSettled: a mark that takes no second look.
 func goonseshCoverSettled(mark string) bool {
 	return mark == goonseshCoverByMember || strings.HasPrefix(mark, goonseshCoverPhoto)
+}
+
+// goonseshSceneCoverBy says who gave a scene its cover: "member", "photo", or "" for the scan's own
+// frame (a cover from before the mark, at another size than the video, counts as the owner's).
+func goonseshSceneCoverBy(ctx context.Context, repo models.Repository, scene *models.Scene) string {
+	fields, err := repo.Scene.GetCustomFields(ctx, scene.ID)
+	if err != nil {
+		return ""
+	}
+	mark := goonseshCoverMark(fields)
+	switch {
+	case mark == goonseshCoverByMember:
+		return goonseshCoverByMember
+	case strings.HasPrefix(mark, goonseshCoverPhoto):
+		return "photo"
+	case mark == "" && goonseshCoverIsOwners(ctx, repo, scene):
+		return goonseshCoverByMember
+	}
+	return ""
 }
 
 // goonseshSceneCoverIsMembers remembers that the owner chose this scene's cover.
@@ -147,6 +167,9 @@ func goonseshCoverLook(ctx context.Context, repo models.Repository, sceneID int)
 // goonseshAutoCover gives one scene its cover from its photos, if that is what it is due. Its own
 // transactions: decoding a photo is too slow to hold the database for.
 func goonseshAutoCover(ctx context.Context, repo models.Repository, sceneID int) error {
+	if !goonseshBoard.coversFromPhotos() {
+		return nil
+	}
 	var photoID int
 	var mark string
 	if err := txn.WithReadTxn(ctx, repo.TxnManager, func(ctx context.Context) error {

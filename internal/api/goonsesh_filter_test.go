@@ -167,3 +167,86 @@ func TestEditingManyVideosAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// The quality's ceiling (?quality_max=), alone, with the floor, and beside the member's marks and
+// tags; and a scene without a video (metadata alone, kept for a gallery) is never in the library.
+func TestQualityCeilingAndScenesWithoutVideo(t *testing.T) {
+	lib := newLookupLibrary(t)
+	sized := func(name string, width, height int, scene models.Scene) int {
+		t.Helper()
+		var id int
+		lib.write(func(ctx context.Context) error {
+			file := &models.VideoFile{BaseFile: lib.base(name), Width: width, Height: height, Format: "mp4", VideoCodec: "h264", AudioCodec: "aac", Duration: 60, FrameRate: 30, BitRate: 1000}
+			if err := lib.repo.File.Create(ctx, file); err != nil {
+				return err
+			}
+			if err := lib.repo.Scene.Create(ctx, &scene, []models.FileID{file.ID}); err != nil {
+				return err
+			}
+			id = scene.ID
+			return nil
+		})
+		return id
+	}
+	var favorite, tag int
+	lib.write(func(ctx context.Context) error {
+		outdoor := &models.Tag{Name: "Outdoor"}
+		if err := lib.repo.Tag.Create(ctx, &models.CreateTagInput{Tag: outdoor}); err != nil {
+			return err
+		}
+		tag = outdoor.ID
+		var err error
+		favorite, err = goonseshMarkTag(ctx, lib.repo, goonseshTagFavorite)
+		return err
+	})
+	small := sized("small.mp4", 1280, 720, models.Scene{TagIDs: models.NewRelatedIDs([]int{favorite})})
+	hd := sized("hd.mp4", 1920, 1080, models.Scene{TagIDs: models.NewRelatedIDs([]int{favorite, tag})})
+	uhd := sized("uhd.mp4", 3840, 2160, models.Scene{TagIDs: models.NewRelatedIDs([]int{favorite, tag})})
+	huge := sized("huge.mp4", 7680, 4320, models.Scene{})
+	lib.write(func(ctx context.Context) error {
+		empty := &models.Scene{Title: "Gallery metadata only"}
+		return lib.repo.Scene.Create(ctx, empty, nil)
+	})
+
+	find := func(raw string) string {
+		t.Helper()
+		query, err := url.ParseQuery(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		options, _, _ := goonseshSceneQueryFrom(query)
+		var ids []int
+		if err := txn.WithReadTxn(context.Background(), lib.repo.TxnManager, func(ctx context.Context) error {
+			if err := goonseshApplyMarks(ctx, lib.repo, query, &options); err != nil {
+				return err
+			}
+			result, err := lib.repo.Scene.Query(ctx, options)
+			if err != nil {
+				return err
+			}
+			ids = result.IDs
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		sort.Ints(ids)
+		return fmt.Sprint(ids)
+	}
+	for raw, want := range map[string][]int{
+		"":                              {small, hd, uhd, huge},
+		"quality_max=2160":              {small, hd, uhd},
+		"quality_max=1080":              {small, hd},
+		"quality_max=720":               {small},
+		"quality=1080&quality_max=2160": {hd, uhd},
+		"quality=2160":                  {uhd, huge},
+		"liked=1&quality_max=1080":      {small, hd},
+		fmt.Sprintf("liked=1&tag=%d&quality_max=1080", tag): {hd},
+		"noperformer=1&quality_max=1080":                    {small, hd},
+	} {
+		expected := append([]int{}, want...)
+		sort.Ints(expected)
+		if got := find(raw); got != fmt.Sprint(expected) {
+			t.Errorf("%q: %s, want %v", raw, got, expected)
+		}
+	}
+}

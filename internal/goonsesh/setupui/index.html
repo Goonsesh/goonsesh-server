@@ -43,6 +43,14 @@
         </div>
         <div class="actions">
           <button type="submit" class="btn btn--primary" id="signin">Sign in</button>
+          <button type="button" class="link" id="signin-other">Use another browser</button>
+          <div class="copy-link" id="signin-copy" hidden>
+            <p class="text dim">Open this link in the browser you want.</p>
+            <div class="copy-link__row">
+              <input type="text" id="signin-url" readonly aria-label="Sign-in link" spellcheck="false">
+              <button type="button" class="btn btn--secondary btn--small" id="signin-copy-go">Copy</button>
+            </div>
+          </div>
         </div>
       </form>
     </section>
@@ -60,17 +68,20 @@
 
         <div id="library-choice" hidden>
           <p class="text"><strong>Do you already use Stash?</strong></p>
-          <p class="text dim">Goonsesh Server is built on Stash. If you have a Stash library, it can take that library over as it is, so nothing has to be scanned or tagged again.</p>
-          <p class="text dim">Is your Stash on another computer? Then install Goonsesh Server on that computer.</p>
+          <p class="text dim">Bring your library over. Nothing is scanned or tagged again.</p>
+          <p class="text dim">Stash on another computer? Install Goonsesh Server there.</p>
+          <p class="text dim">Setting up again? Choose your Goonsesh Server folder.</p>
         </div>
 
         <div id="stash-offer" hidden>
-          <p class="text"><strong>We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
-          <ul class="facts">
-            <li><strong>Comes along:</strong> your folders, scenes, performers, studios, tags, covers, previews and metadata sources.</li>
-            <li><strong>Stays as it is:</strong> Stash. Its library is copied, never changed, and you can keep using Stash.</li>
-            <li><strong>Your videos:</strong> stay where they are. No file is moved or copied.</li>
+          <p class="text"><strong id="stash-title">We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
+          <ul class="facts" id="stash-facts">
+            <li><strong>Comes along:</strong> folders, scenes, performers, studios, tags, covers and previews.</li>
+            <li>Stash stays as it is.</li>
+            <li>Your videos stay where they are.</li>
           </ul>
+          <p class="text" id="server-note" hidden><strong>Used as it is</strong><br><span class="dim">Nothing is copied. Its scenes, tags and previews stay in this folder.</span></p>
+          <p class="text" id="stash-copied"><strong>Copied once</strong><br><span class="dim">Keep using the Stash pages you know: Open Stash. Edits in your old Stash won't carry over; new files in your folders show up on their own.</span></p>
           <div id="stash-moved" hidden>
             <p class="text">Where are these folders on this computer?</p>
             <ul class="rows" id="stash-missing"></ul>
@@ -78,11 +89,19 @@
         </div>
 
         <div id="folders-step" hidden>
-          <p class="text">Which folders hold your videos and photos?</p>
+          <p class="text">Where are your videos and photos?</p>
           <ul class="rows" id="folders"></ul>
           <button type="button" class="link link--add" id="add-folder">+ Add a folder</button>
-          <label class="option"><input type="checkbox" id="with-photos" checked> <span>Photos too <small>Picture folders and zips become galleries.</small></span></label>
+          <label class="option"><input type="checkbox" id="with-photos" checked> <span>Photos too <small>Folders and zips become galleries.</small></span></label>
         </div>
+
+        <ul class="rows rows--pairs storage-step" id="storage-step" hidden>
+          <li><span>Library files<small id="storage-where"></small></span><button type="button" class="link" id="storage-change">Change</button></li>
+        </ul>
+        <ul class="rows rows--pairs share-step" id="share-step" hidden>
+          <li class="share-row"><span>Share tags with the community <button type="button" class="info" id="share-info" aria-expanded="false" aria-controls="share-note" aria-label="What this means">i</button></span><input type="checkbox" class="switch" id="share-tags" checked aria-label="Share tags with the community"></li>
+          <li class="rows__slot" id="share-note" hidden><small>Your videos get titles, performers and tags from everyone else's, and yours help tag clips on goonsesh. Only fingerprints are sent, never a video. You can change it any time in Settings.</small></li>
+        </ul>
 
         <div class="picker" id="browser" hidden>
           <p class="text dim" id="browser-purpose" hidden></p>
@@ -105,11 +124,15 @@
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
-        <p class="text dim other-hint" id="other-signin" hidden>Is your library on another computer you connected? <button type="button" class="link" id="other-signin-go">Sign in to use it</button></p>
         <p class="error" id="library-error" hidden></p>
       </div>
       <div class="actions" id="choice-actions" hidden>
-        <button type="button" class="btn btn--primary" id="choose-stash">Yes, bring my Stash library over</button>
+        <div class="other-choice" id="other-signin" hidden>
+          <p class="text"><strong>Library on another computer?</strong> <button type="button" class="info" id="other-info" aria-expanded="false" aria-controls="other-note" aria-label="What this means">i</button><br><span class="dim">Use it on this computer too.</span></p>
+          <p class="text dim info-note" id="other-note" hidden>Sign in with the account your other computer is connected to. This computer then keeps no library of its own: it plays that computer's videos, and you can use its photos as your screensaver.</p>
+          <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
+        </div>
+        <button type="button" class="btn btn--primary" id="choose-stash">Yes, bring my library over</button>
         <button type="button" class="btn btn--secondary" id="choose-fresh">No, choose my folders</button>
       </div>
       <div class="actions" id="stash-actions" hidden>
@@ -134,10 +157,12 @@
       <div class="screen__body">
         <p class="status" id="home-status"></p>
         <p class="notice" id="home-problem" hidden></p>
+        <p class="text" id="home-https" hidden></p>
         <div class="notice notice--row" id="home-update" hidden>
           <span id="home-update-text"></span>
           <button type="button" class="btn btn--primary btn--small" id="home-install">Install</button>
         </div>
+        <div id="home-looks"></div>
 
         <h2>Library</h2>
         <p class="text" id="home-library-of" hidden></p>
@@ -154,22 +179,21 @@
             <button type="button" class="pill" id="home-stop" hidden>Stop</button>
           </div>
           <div class="bar" id="home-job-bar-wrap" hidden><div class="bar__fill" id="home-job-bar"></div></div>
-        </div>
-
-        <div id="home-hashes" hidden>
-          <h2>Recognising your videos</h2>
+          <div id="home-hashes" hidden>
           <div class="job-row">
             <p class="text" id="home-hashes-text"></p>
             <button type="button" class="pill" id="home-hashes-pause">Pause</button>
           </div>
           <div class="bar" id="home-hashes-bar-wrap"><div class="bar__fill" id="home-hashes-bar"></div></div>
+          <p class="text" id="home-photos-text" hidden></p>
+          <div class="bar" id="home-photos-bar-wrap" hidden><div class="bar__fill" id="home-photos-bar"></div></div>
+          </div>
         </div>
-        <p class="text dim" id="premium-note" hidden>Watching from anywhere on goonsesh.com is part of Premium.</p>
       </div>
       <div class="actions">
-        <button type="button" class="btn btn--primary" id="open-library">Open My Library</button>
+        <button type="button" class="btn btn--primary" id="open-library">Open My Library in goonsesh</button>
         <div class="actions__pair">
-          <button type="button" class="btn btn--secondary" id="manage">Manage library</button>
+          <button type="button" class="btn btn--secondary" id="manage">Open Stash</button>
           <button type="button" class="btn btn--secondary" id="scan-now">Scan now</button>
         </div>
       </div>
@@ -177,18 +201,19 @@
 
     <section class="screen" data-screen="settings" hidden>
       <div class="screen__body">
-        <h1>Settings</h1>
+        <h1 id="set-title">Settings</h1>
 
-        <h2>Account</h2>
-        <ul class="rows rows--pairs">
-          <li><span>Signed in as<small id="set-disconnect-note" hidden>This computer leaves your account. Its videos stay on it.</small></span><b id="set-account"></b>
-            <button type="button" class="pill" id="set-disconnect">Disconnect</button>
-          </li>
-          <li><span>This computer</span><b id="set-computer"></b></li>
+        <!-- Everything of this computer's Goonsesh Server is set here, in one place,
+             sorted into pages: the list first, each page one click away. -->
+        <ul class="rows set-menu" id="set-menu">
+          <li><button type="button" class="set-menu__item" data-page="library"><span>Library<small id="set-menu-library">Folders and scans</small></span><b aria-hidden="true">›</b></button></li>
+          <li id="set-menu-metadata-row"><button type="button" class="set-menu__item" data-page="metadata"><span>Tags and metadata<small>Share tags, metadata databases</small></span><b aria-hidden="true">›</b></button></li>
+          <li id="set-menu-screen-row" hidden><button type="button" class="set-menu__item" data-page="screen"><span>Screen<small id="set-menu-screen">Background and screensaver</small></span><b aria-hidden="true">›</b></button></li>
+          <li><button type="button" class="set-menu__item" data-page="computer"><span>This computer<small>Start at login, updates</small></span><b aria-hidden="true">›</b></button></li>
+          <li><button type="button" class="set-menu__item" data-page="account"><span>Account<small id="set-menu-account"></small></span><b aria-hidden="true">›</b></button></li>
         </ul>
 
-        <div id="set-library">
-          <h2>Library</h2>
+        <div class="set-page" data-page="library" hidden>
           <p class="text dim" id="set-library-of" hidden></p>
           <ul class="rows" id="set-folders"></ul>
           <div id="set-picker-slot"></div>
@@ -197,29 +222,97 @@
             <button type="button" class="pill" id="set-use-other" hidden></button>
           </div>
           <p class="text dim" id="set-use-other-note" hidden></p>
-        </div>
-
-        <h2>This computer</h2>
-        <ul class="rows">
-          <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
-          <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
-          <li id="set-hashes-row"><span>Recognise my videos<small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Recognise my videos"></li>
-        </ul>
-
-        <div id="set-screen" hidden>
-          <h2>Screen</h2>
           <ul class="rows">
-            <li><span>Library photos on this screen<small id="scr-note"></small></span><button type="button" class="pill" id="scr-open">Choose on goonsesh</button></li>
+            <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
+            <li id="set-covers-row"><span>Thumbnails from photo sets<small>A video with photos gets one of them as its thumbnail.</small></span><input type="checkbox" class="switch" id="set-covers" aria-label="Thumbnails from photo sets"></li>
+            <li id="set-tv-row"><span>GoonseshTV<small>Your videos as TV channels on goonsesh.com.</small></span><input type="checkbox" class="switch" id="set-tv" aria-label="GoonseshTV"></li>
+            <li id="set-tv-stream-row"><span>Stream to your TV<small>Every device on your home network can watch your channels. While one watches, this computer plays them.</small></span><input type="checkbox" class="switch" id="set-tv-stream" aria-label="Stream to your TV"></li>
+            <li class="rows__slot" id="set-tv-stream-slot" hidden>
+              <div class="copy-link">
+                <p class="text dim">Open this address on your TV, in its browser or VLC. Type all of it, with http:// at the start, not https.</p>
+                <div class="copy-link__row">
+                  <input type="text" id="set-tv-stream-url" readonly aria-label="GoonseshTV address" spellcheck="false">
+                  <button type="button" class="btn btn--secondary btn--small" id="set-tv-stream-copy">Copy</button>
+                </div>
+                <p class="text dim">A TV app that asks for a playlist takes this one.</p>
+                <div class="copy-link__row">
+                  <input type="text" id="set-tv-playlist-url" readonly aria-label="Playlist for TV apps" spellcheck="false">
+                  <button type="button" class="btn btn--secondary btn--small" id="set-tv-playlist-copy">Copy</button>
+                </div>
+              </div>
+            </li>
+            <li id="set-tv-channel-row" hidden><span>A new TV starts on<small>Switch each TV in GoonseshTV on goonsesh.</small></span><select id="set-tv-channel" aria-label="Channel a new TV starts on"></select></li>
+            <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
+            <li class="rows__slot" id="set-storage-slot" hidden></li>
           </ul>
         </div>
 
-        <h2>Version</h2>
-        <ul class="rows">
-          <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
-            <button type="button" class="pill" id="set-check">Check</button>
-            <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>
-          </li>
-        </ul>
+        <div class="set-page" data-page="metadata" hidden>
+          <ul class="rows share-step">
+            <li id="set-hashes-row"><span>Share tags with the community <button type="button" class="info" id="set-hashes-info" aria-expanded="false" aria-controls="set-hashes-more" aria-label="What this means">i</button><small id="set-hashes-note"></small></span><input type="checkbox" class="switch" id="set-hashes" aria-label="Share tags with the community"></li>
+            <li class="rows__slot" id="set-hashes-more" hidden><small>Your videos get titles, performers and tags from everyone else's, and yours help tag clips on goonsesh. Only fingerprints are sent, never a video. Off: goonsesh forgets what this computer sent.</small></li>
+          </ul>
+          <h2>Metadata databases</h2>
+          <p class="text dim">Titles, performers, studios and tags for videos that only have a file name. Use your own key; it stays on this computer.</p>
+          <ul class="rows" id="md-sources"></ul>
+          <div class="row-actions" id="md-offers"></div>
+          <form class="md-form" id="md-form" hidden novalidate>
+            <label class="field" id="md-endpoint-field"><span>Address</span><input type="text" id="md-endpoint" placeholder="https://…/graphql" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span id="md-key-label">Your key</span><input type="password" id="md-key" autocomplete="off" spellcheck="false"></label>
+            <p class="text dim" id="md-site" hidden></p>
+            <div class="row-actions">
+              <button type="submit" class="pill pill--primary" id="md-add">Add</button>
+              <button type="button" class="pill" id="md-cancel">Cancel</button>
+            </div>
+          </form>
+          <p class="text dim" id="md-note" hidden></p>
+          <ul class="rows">
+            <li><span>Look new videos up by themselves<small>After each scan.</small></span><input type="checkbox" class="switch" id="md-automatic" aria-label="Look new videos up by themselves"></li>
+            <li><span>Take names from file names<small>A title, performer or studio a file name spells out.</small></span><input type="checkbox" class="switch" id="md-filenames" aria-label="Take names from file names"></li>
+            <li><span>Look every video up again<small id="md-summary"></small></span><button type="button" class="pill" id="md-lookup">Look up</button></li>
+          </ul>
+        </div>
+
+        <div class="set-page" data-page="screen" hidden>
+          <!-- Library photos on this computer's screen, chosen here, no longer on
+               goonsesh.com's computer page. -->
+          <ul class="rows">
+            <li id="scr-wallpaper-row"><span>As background<small id="scr-wallpaper-note"></small></span><input type="checkbox" class="switch" id="scr-wallpaper" aria-label="Photos as background"></li>
+            <li id="scr-wallpaper-every-row"><span>New background every</span><select id="scr-wallpaper-every" aria-label="New background every"></select><button type="button" class="pill" id="scr-next">Next</button></li>
+            <li id="scr-saver-row"><span>As screensaver<small id="scr-saver-note"></small></span><button type="button" class="pill" id="scr-saver-open" hidden>Open settings</button><input type="checkbox" class="switch" id="scr-saver" aria-label="Photos as screensaver"></li>
+            <li id="scr-saver-every-row"><span>New photo every</span><select id="scr-saver-every" aria-label="New photo every"></select></li>
+            <li id="scr-saver-idle-row"><span>Starts after</span><select id="scr-saver-idle" aria-label="Starts after"></select></li>
+          </ul>
+          <h2>Which photos</h2>
+          <ul class="rows">
+            <li id="scr-source-row"><span>Photos from</span><select id="scr-source" aria-label="Photos from"></select></li>
+          </ul>
+          <!-- The same filter as goonsesh's (FeedFilterPanel): rows that say what is set, one open at a time. -->
+          <div class="filter" id="scr-filter"></div>
+          <p class="text dim" id="scr-count"></p>
+        </div>
+
+        <div class="set-page" data-page="computer" hidden>
+          <ul class="rows">
+            <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
+            <li><span>Name<small>As goonsesh shows it</small></span><b id="set-computer"></b></li>
+            <li id="set-https-row" hidden><span>Secure connection (HTTPS)<small id="set-https-note"></small>
+              <details id="set-https-more" hidden><summary>Addresses</summary><ul class="set-https-list" id="set-https-list"></ul></details></span>
+            </li>
+            <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
+              <button type="button" class="pill" id="set-check">Check</button>
+              <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>
+            </li>
+          </ul>
+        </div>
+
+        <div class="set-page" data-page="account" hidden>
+          <ul class="rows rows--pairs">
+            <li><span>Signed in as<small id="set-disconnect-note" hidden>This computer leaves your account. Its videos stay on it.</small></span><b id="set-account"></b>
+              <button type="button" class="pill" id="set-disconnect">Disconnect</button>
+            </li>
+          </ul>
+        </div>
         <p class="error" id="set-error" hidden></p>
       </div>
     </section>

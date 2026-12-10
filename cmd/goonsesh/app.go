@@ -5,8 +5,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,6 +57,7 @@ func runApp(cfg *config.Config) {
 			return
 		}
 		window.SetURL(local + "/goonsesh/setup")
+		showInDock(true)
 		window.Show()
 		window.Focus()
 	}
@@ -80,6 +81,9 @@ func runApp(cfg *config.Config) {
 			// Matches StartupWMClass in the .desktop file, so the window gets the app's icon.
 			ProgramName: "goonsesh-server",
 		},
+		// The stream on the home network ends with the app: on a Mac app.Run never returns, so main's
+		// deferred server.Shutdown does not run (internal/api/goonsesh_tv_stream.go).
+		OnShutdown: api.BeforeQuit,
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: instanceID(),
 			// Opening the app again while it runs brings the window up.
@@ -98,12 +102,37 @@ func runApp(cfg *config.Config) {
 		// Only on first run (or after being disconnected): once set up, the app starts quietly.
 		Hidden: !needsSetup(),
 	})
-	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+	hideWindow := func() {
 		window.Hide()
+		showInDock(false)
+	}
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		hideWindow()
 		e.Cancel()
 	})
-	goonsesh.AttachWindow(func() { window.Hide() })
+	goonsesh.AttachWindow(hideWindow)
+	// First run: the window opens at once, so the app is in the Dock from the start.
+	if needsSetup() {
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			showInDock(true)
+		})
+	}
 	goonsesh.AttachShowWindow(showWindow)
+	goonsesh.AttachFolderPicker(func(title, start string, hidden bool) (string, error) {
+		dialog := app.Dialog.OpenFile().
+			CanChooseDirectories(true).
+			CanChooseFiles(false).
+			CanCreateDirectories(true).
+			ShowHiddenFiles(hidden).
+			SetTitle(title).
+			SetMessage(title).
+			SetButtonText("Choose").
+			AttachToWindow(window)
+		if start != "" {
+			dialog.SetDirectory(start)
+		}
+		return dialog.PromptForSingleSelection()
+	})
 	// Double-clicking the app again (Finder, Launchpad, Spotlight) brings the window back.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 		showWindow()
@@ -130,8 +159,8 @@ func runApp(cfg *config.Config) {
 		}
 	}
 	menu.Add("Open Goonsesh").OnClick(func(*application.Context) { openGoonsesh("/") })
-	menu.Add("Open My Library").OnClick(func(*application.Context) { openGoonsesh("/mylibrary") })
-	menu.Add("Manage library on this computer").OnClick(func(*application.Context) {
+	menu.Add("Open My Library in goonsesh").OnClick(func(*application.Context) { openGoonsesh("/mylibrary") })
+	menu.Add("Open Stash").OnClick(func(*application.Context) {
 		_ = app.Browser.OpenURL(local + "/")
 	})
 	// Looks now, says what it found in the menu itself, and installs a newer version at once. No

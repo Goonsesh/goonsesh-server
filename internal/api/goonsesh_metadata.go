@@ -404,6 +404,12 @@ func (m *goonseshMetadataStore) lookUpWith(ctx context.Context, parts goonseshLo
 			failed = false
 			if err := parts.identifier(options, sources).Identify(ctx, scene); err != nil {
 				logger.Warnf("[goonsesh] metadata for scene %d: %v", id, err)
+			} else if err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
+				// What it found is its albums' too.
+				_, err := goonseshVideoNamesOntoAlbums(ctx, repo, id)
+				return err
+			}); err != nil {
+				logger.Warnf("[goonsesh] names of scene %d onto its albums: %v", id, err)
 			}
 			now := time.Now().Unix()
 			var knownBy string
@@ -907,6 +913,13 @@ func goonseshSceneMatchApply(repo models.Repository) http.HandlerFunc {
 			logger.Warnf("[goonsesh] taking a result for scene %d: %v", scene.ID, err)
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't fill this video in."})
 			return
+		}
+		// The names taken are its albums' too.
+		if err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
+			_, err := goonseshVideoNamesOntoAlbums(ctx, repo, scene.ID)
+			return err
+		}); err != nil {
+			logger.Warnf("[goonsesh] names of scene %d onto its albums: %v", scene.ID, err)
 		}
 		if cover {
 			// The member chose this picture: no photo set replaces it (goonsesh_covers.go).

@@ -68,6 +68,7 @@ func installSaver(string, int) error  { return ErrUnsupported }
 func removeSaver(string) error        { return nil }
 func saverChosen(string) (bool, bool) { return false, false }
 func openSaverSettings() error        { return ErrUnsupported }
+func saverShowing() bool              { return false }
 
 func run(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()

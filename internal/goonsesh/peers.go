@@ -73,7 +73,7 @@ func (a *Agent) setPeers(peers []Peer, screen bool) {
 		clean = append(clean, p)
 	}
 	a.mu.Lock()
-	a.peers, a.screenAllowed = clean, screen
+	a.peers, a.screenAllowed, a.screenKnown = clean, screen, true
 	a.mu.Unlock()
 }
 
@@ -101,6 +101,14 @@ func (a *Agent) ScreenAllowed() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.screenAllowed
+}
+
+// ScreenDecided says whether goonsesh has said yes or no since this start. Until the first
+// heartbeat answers, ScreenAllowed is false without meaning no.
+func (a *Agent) ScreenDecided() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.screenKnown
 }
 
 // PeerTokenFresh says whether a peer's token still has a while to go.
@@ -142,7 +150,7 @@ func (a *Agent) Disconnect(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	a.state, a.fingerprints, a.peers, a.screenAllowed = nil, false, nil, false
+	a.state, a.fingerprints, a.peers, a.screenAllowed, a.screenKnown = nil, false, nil, false, true
 	a.mu.Unlock()
 	a.setTunnel(nil)
 	a.BeatNow() // the loop opens a new sign-in now

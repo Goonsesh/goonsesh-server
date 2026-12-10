@@ -545,8 +545,19 @@ func (i *Config) Write() error {
 		return err
 	}
 
-	return os.WriteFile(i.filePath, data, 0640)
+	if err := os.WriteFile(i.filePath, data, 0640); err != nil {
+		return err
+	}
+	if AfterWrite != nil {
+		AfterWrite(data, filepath.Dir(i.filePath))
+	}
+	return nil
 }
+
+// AfterWrite, when set, sees every config that was written (as written, and the folder it is in).
+// Goonsesh fork: the library's folder keeps its own copy of the library's settings
+// (goonsesh.WriteLibraryFile). Called under the config's lock: it must not read the config.
+var AfterWrite func(data []byte, dir string)
 
 func (i *Config) Marshal() ([]byte, error) {
 	i.RLock()

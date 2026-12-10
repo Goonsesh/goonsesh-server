@@ -13,6 +13,7 @@
 
   let state = null;
   let mode = "";            // "" until chosen | "stash" | "fresh"
+  let chosen = false;       // back to the choice by hand: a found Stash is not offered again by itself
   let folders = [];         // chosen folders (fresh mode)
   let browsing = "";        // folder picker: current path
   let picking = "folder";   // what the picker is for: "folder" | "stash" | "moved"
@@ -21,6 +22,10 @@
   let finishing = false;
   let waitingForBrowser = false;
   let view = "home";        // after setup: "home" | "settings"
+  let settingsPage = "";    // the settings' page open: "" (the list) | "library" | "metadata" | "screen" | "computer" | "account"
+  let metadata = null;      // the Metadata page's state (GET metadata), loaded when it opens
+  let mdAdding = "";        // a known database's id, or "other", while its form is open
+  let mdBusy = "";
   let checked = null;       // what the last look for a newer version found: { update, reached, installing }
   let checking = false;
   let screenState = null;   // the Screen settings (GET screen): fetched when the settings open
@@ -30,6 +35,7 @@
   let confirming = "";      // a button waiting for its second click: "disconnect" | "other:<id>" | "remove:<path>"
   let confirmTimer = 0;
   let stopping = false;
+  let storageChoice = null;  // setup: the folder the library's files go to ({ path, free }), null = the default
 
   async function api(path, body) {
     const init = body === undefined
@@ -119,6 +125,7 @@
     $("connect-waiting").hidden = !waitingForBrowser;
     $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
     $("signin").disabled = !state.connectURL;
+    $("signin-other").hidden = !state.connectURL || !$("signin-copy").hidden;
     const failing = !!state.agentError && !state.connectURL;
     $("connect-error").hidden = !failing;
     if (failing) $("connect-error").textContent = AGENT_ERRORS[state.agentErrorKind] || AGENT_ERRORS.unavailable;
@@ -137,7 +144,7 @@
     const stash = state.stash;
     // A Stash that was found is offered at once. Without one the member is asked first: the way to
     // bring a library over was a small link under the folder list, and nobody saw it.
-    if (!mode && stash) mode = "stash";
+    if (!mode && stash && !chosen) mode = "stash";
     const locating = !$("browser").hidden;
 
     // Another computer of the member keeps a library: this one may use it instead of its own.
@@ -153,8 +160,16 @@
     $("folders-step").hidden = mode !== "fresh";
     $("folder-actions").hidden = mode !== "fresh";
     $("back-to-stash").hidden = !stash;
-    $("locate-stash").hidden = locating || mode === "";
-    $("locate-stash").textContent = stash ? "My Stash library is somewhere else" : "I use Stash: bring that library over instead";
+    // Another library than this one: back (top left) to the choice, "Yes, bring my library over".
+    $("locate-stash").hidden = true;
+    $("nav-back").hidden = mode === "" || locating;
+    // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
+    const server = !!stash && stash.kind === "goonsesh";
+    text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
+    $("stash-facts").hidden = server;
+    $("stash-copied").hidden = server;
+    $("server-note").hidden = !server;
+    text("use-stash", server ? "Use this library" : "Use my Stash library");
 
     if (stash) {
       const parts = [stash.location];
@@ -164,6 +179,7 @@
       renderMoved(stash);
     }
     renderFolders();
+    renderStorageStep(locating);
     show("library");
   }
 
@@ -210,7 +226,7 @@
       return li;
     }));
     const kept = (stash.folders || []).filter((folder) => !folder.missing || moved[folder.path]).length;
-    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || kept === 0;
+    $("use-stash").disabled = missing.some((folder) => moved[folder.path] === undefined) || (kept === 0 && stash.kind !== "goonsesh");
   }
 
   function renderFolders() {
@@ -230,6 +246,43 @@
       return li;
     }));
     $("continue").disabled = folders.length === 0;
+  }
+
+  // ---- where the library's files go ----
+
+  function gigabytes(bytes) {
+    if (!(bytes >= 0)) return "";
+    return bytes >= 1e12 ? `${(bytes / 1e12).toFixed(1)} TB` : `${Math.round(bytes / 1e9).toLocaleString()} GB`;
+  }
+
+  function placeText(place) {
+    if (!place || !place.path) return "";
+    const free = gigabytes(place.free);
+    return free ? `${place.path} · ${free} free` : place.path;
+  }
+
+  // The setup: the files go to the data folder unless the member picks another place.
+  function renderStorageStep(locating) {
+    $("storage-step").hidden = mode === "" || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
+    // This computer's own choice (chosen here, not on goonsesh.com's connect page): only with a library.
+    $("share-step").hidden = mode === "" || locating;
+    text("storage-where", placeText(storageChoice || state.storage));
+  }
+
+  // The settings: where the files are, and moving them.
+  function renderStorageSettings() {
+    const storage = state.storage || {};
+    const moving = !!storage.moving;
+    let note = placeText(storage);
+    if (moving) note = "Moving your files. My Library keeps working meanwhile.";
+    else if (storage.error) {
+      note = storage.error === "stopped"
+        ? `Stopped. Your files stay in ${storage.path}.`
+        : `Couldn't move them: ${storage.error} They stay in ${storage.path}.`;
+    }
+    text("set-storage-note", note);
+    $("set-storage").disabled = moving;
+    $("set-storage").textContent = moving ? "Moving…" : "Move";
   }
 
   function renderWorking() {
@@ -268,6 +321,81 @@
     ffmpeg: "Goonsesh Server is getting ffmpeg, the program that reads your videos. Scanning and playing work once it is there.",
   };
 
+  // Files that need a look: a folder whose files can't be found (moved, a drive only partly there),
+  // and videos that can't be read. Said on the home screen with what to do.
+  function renderLooks(home) {
+    const box = $("home-looks");
+    const rows = [];
+    (home.held || []).forEach((folder) => {
+      const row = document.createElement("div");
+      row.className = "notice notice--row";
+      const say = document.createElement("span");
+      say.textContent = `${folder.missing.toLocaleString()} of ${folder.total.toLocaleString()} files in “${folder.name}” can't be found. If the folder moved or a drive is not plugged in, they come back with the next scan.`;
+      const what = `clean:${folder.path}`;
+      const asking = confirming === what;
+      const gone = document.createElement("button");
+      gone.type = "button";
+      gone.className = asking ? "pill pill--danger" : "pill";
+      gone.textContent = asking ? "Remove them?" : "They're gone";
+      gone.addEventListener("click", () => confirmOnce(what, async () => {
+        try {
+          await api("libfolders/clean", { path: folder.path });
+        } catch (error) {
+          say.textContent = error.message;
+        }
+        refresh();
+      }));
+      row.append(say, gone);
+      rows.push(row);
+    });
+    const unreadable = home.unreadable || [];
+    if (unreadable.length) {
+      const row = document.createElement("p");
+      row.className = "notice";
+      const names = unreadable.slice(0, 3).map((video) => video.name).join(", ");
+      const more = unreadable.length > 3 ? ` and ${(unreadable.length - 3).toLocaleString()} more` : "";
+      row.textContent = `${unreadable.length === 1 ? "One video can't be read" : `${unreadable.length.toLocaleString()} videos can't be read`}: ${names}${more}. Usually a download that stopped halfway: download it again or delete it.`;
+      rows.push(row);
+    }
+    box.replaceChildren(...rows);
+    box.hidden = !rows.length;
+  }
+
+  // The https certificate (tlscert.go Status): nothing while goonsesh has not given this computer
+  // names. Without one, videos still play over plain http; Chrome then plays fewer screens at once.
+  function httpsLine(https) {
+    if (!https) return null;
+    if (https.state === "ok") return { text: "Secure connection (HTTPS) is on." };
+    if (https.retryAt) {
+      const day = new Date(https.retryAt).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+      return { notice: true, text: `Secure connection (HTTPS) comes later: goonsesh's weekly limit for new certificates is reached. This computer gets one by ${day}. Until then videos play over a plain connection.` };
+    }
+    if (https.state === "failing") return { notice: true, text: "Secure connection (HTTPS) could not be set up yet. Videos play over a plain connection, the server tries again in a few hours." };
+    return { text: "Setting up the secure connection (HTTPS)…" };
+  }
+
+  // Settings: the certificate and this computer's names, the names folded away (long, and only
+  // needed to type one into a device by hand: goonsesh.com/tv finds them by itself).
+  function renderHttpsSetting() {
+    const https = state.https;
+    $("set-https-row").hidden = !https;
+    if (!https) return;
+    const line = httpsLine(https);
+    const until = https.state === "ok" && https.notAfter
+      ? `On, valid until ${new Date(https.notAfter).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}. Renews by itself.`
+      : line.text;
+    text("set-https-note", until);
+    const addresses = state.httpsAddresses || [];
+    $("set-https-more").hidden = !addresses.length;
+    const list = $("set-https-list");
+    list.textContent = "";
+    for (const address of addresses) {
+      const item = document.createElement("li");
+      item.textContent = address;
+      list.appendChild(item);
+    }
+  }
+
   function renderHome() {
     const home = state.home || {};
     const offline = !!state.agentError;
@@ -280,6 +408,11 @@
     $("home-problem").hidden = !problem;
     if (problem) text("home-problem", problem);
 
+    const https = httpsLine(home.https);
+    $("home-https").hidden = !https;
+    $("home-https").className = https && https.notice ? "notice" : "text";
+    if (https) text("home-https", https.text);
+
     const update = (checked && checked.update) || state.update;
     $("home-update").hidden = !update;
     if (update) {
@@ -290,6 +423,8 @@
       $("home-install").hidden = !!installing;
       $("home-install").textContent = home.canSelfUpdate ? "Install" : "How to update";
     }
+
+    renderLooks(home);
 
     // Set up to use another computer's library: nothing to count or scan here.
     const libraryOf = home.libraryOf || "";
@@ -316,21 +451,37 @@
     $("scan-now").disabled = !!job;
     $("scan-now").textContent = job ? "Working…" : "Scan now";
 
-    // Hashing for goonsesh: only said while goonsesh asks for it.
-    const hashes = home.fingerprints;
-    $("home-hashes").hidden = !home.fingerprintsWanted || !hashes || !!libraryOf;
-    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
-    $("home-hashes-pause").hidden = !!(hashes && hashes.total > 0 && hashes.done >= hashes.total && !home.fingerprintsPaused);
+    // One "Right now": a scan or other job first, else recognising (hashing for goonsesh) while it has
+    // work left or is paused, else nothing to do (not two blocks for one thing).
+    // Videos and photos, one Pause for both (it holds every hash this computer makes for goonsesh).
+    const paused = !!home.fingerprintsPaused;
+    const working = (counts) => !!counts && counts.total > 0 && (counts.done < counts.total || paused);
+    const videos = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
+    const photos = !libraryOf ? home.photoHashes : null;
+    const videosWork = working(videos);
+    const photosWork = working(photos);
+    const hashing = videosWork || photosWork;
     $("home-now").hidden = !!libraryOf;
-    if (hashes) {
-      const done = hashes.total > 0 && hashes.done >= hashes.total;
-      text("home-hashes-text", home.fingerprintsPaused
-        ? `Paused on this computer. ${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos are done.`
-        : done ? `All ${hashes.total.toLocaleString()} videos are done. goonsesh can find their clips and tags.`
-        : `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()} videos. This runs quietly and can take days for a large library.`);
-      bar("home-hashes-bar", hashes.total > 0 ? hashes.done / hashes.total : 0);
+    $("home-job").parentNode.hidden = !job && !home.stoppedAt && hashing;
+    $("home-hashes").hidden = !hashing;
+    $("home-hashes-pause").textContent = paused ? "Resume" : "Pause";
+    const count = (counts) => `${counts.done.toLocaleString()} of ${counts.total.toLocaleString()}`;
+    $("home-hashes-text").hidden = !videosWork;
+    $("home-hashes-bar-wrap").hidden = !videosWork;
+    if (videosWork) {
+      text("home-hashes-text", paused
+        ? `Recognising your videos is paused. ${count(videos)} done.`
+        : `Recognising your videos: ${count(videos)}. Runs quietly, a large library can take days.`);
+      bar("home-hashes-bar", videos.done / videos.total);
     }
-    $("premium-note").hidden = !!state.remoteAccess;
+    $("home-photos-text").hidden = !photosWork;
+    $("home-photos-bar-wrap").hidden = !photosWork;
+    if (photosWork) {
+      text("home-photos-text", paused
+        ? `Recognising your photos is paused. ${count(photos)} done.`
+        : `Recognising your photos: ${count(photos)}.`);
+      bar("home-photos-bar", photos.done / photos.total);
+    }
     show("home");
   }
 
@@ -343,6 +494,39 @@
     $("set-login-row").hidden = home.startAtLogin === undefined;
     $("set-login").checked = !!home.startAtLogin;
     $("set-scan").checked = !!home.autoScan;
+    $("set-covers").checked = home.autoCovers !== false;
+    $("set-covers-row").hidden = !!home.libraryOf;
+    // GoonseshTV is on until switched off; a computer showing another one's library has none.
+    $("set-tv").checked = home.tv !== false;
+    $("set-tv-row").hidden = !!home.libraryOf;
+    // GoonseshTV on the home network: off until switched on, and only with GoonseshTV on.
+    const tvStreamOffered = !home.libraryOf && home.tv !== false;
+    const tvStreaming = tvStreamOffered && home.tvStream === true && !!home.tvStreamUrl;
+    $("set-tv-stream-row").hidden = !tvStreamOffered;
+    $("set-tv-stream").checked = tvStreamOffered && home.tvStream === true;
+    $("set-tv-stream-slot").hidden = !tvStreaming;
+    if (tvStreaming && $("set-tv-stream-url").value !== home.tvStreamUrl) $("set-tv-stream-url").value = home.tvStreamUrl;
+    // The channel list an IPTV app asks for (goonsesh_tv_stream.go goonseshTvStreamChannelList).
+    const tvPlaylist = tvStreaming ? `${home.tvStreamUrl}/playlist.m3u` : "";
+    if (tvStreaming && $("set-tv-playlist-url").value !== tvPlaylist) $("set-tv-playlist-url").value = tvPlaylist;
+    // The channel a TV new to the stream starts on; each TV switches its own on goonsesh.
+    const tvChannels = Array.isArray(home.tvChannels) ? home.tvChannels : [];
+    $("set-tv-channel-row").hidden = !tvStreaming || tvChannels.length === 0;
+    const channelSelect = $("set-tv-channel");
+    if (document.activeElement !== channelSelect) {
+      const wanted = tvChannels.map((ch) => ch.id + "\n" + ch.name).join("\n\n");
+      if (channelSelect.dataset.channels !== wanted) {
+        channelSelect.textContent = "";
+        for (const ch of tvChannels) {
+          const option = document.createElement("option");
+          option.value = ch.id;
+          option.textContent = ch.name;
+          channelSelect.appendChild(option);
+        }
+        channelSelect.dataset.channels = wanted;
+      }
+      channelSelect.value = home.tvStreamChannel || "all";
+    }
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -350,21 +534,31 @@
       ? `Looks for new videos every ${home.scanEveryMinutes} minutes.`
       : "Looks for new videos by itself.");
 
-    const wanted = !!home.fingerprintsWanted;
-    $("set-hashes").disabled = !wanted;
-    $("set-hashes").checked = wanted && !home.fingerprintsPaused;
-    text("set-hashes-note", !wanted
-      ? "Turned off for this computer in My Library. Nothing is hashed or sent."
-      : home.fingerprintsPaused
-        ? "Paused: this computer hashes and sends nothing. What goonsesh already has stays until you turn it off in My Library."
-        : "This computer hashes your videos so goonsesh can find their clips and tags. Only the hashes are sent, never a video.");
+    // "Share tags with the community": this computer's own switch (sharetags.go), only while the
+    // feature is open to the member.
+    const offered = !!home.shareTagsOffered;
+    $("set-hashes-row").hidden = !!home.libraryOf || !offered;
+    $("set-hashes").checked = !!home.shareTags;
+    text("set-hashes-note", home.shareTags && home.fingerprintsPaused ? "Paused on this computer." : "");
+
+    // The list, or one page of it.
+    const pages = { library: "Library", metadata: "Tags and metadata", screen: "Screen", computer: "This computer", account: "Account" };
+    text("set-title", pages[settingsPage] || "Settings");
+    $("set-menu").hidden = !!settingsPage;
+    document.querySelectorAll(".set-page").forEach((page) => { page.hidden = page.dataset.page !== settingsPage; });
+    $("set-menu-metadata-row").hidden = !!home.libraryOf;
+    text("set-menu-library", home.libraryOf ? `Uses ${home.libraryOf}'s library` : "Folders, scans, library files");
+    text("set-menu-account", state.ownerName ? `@${state.ownerName}` : "");
+    renderMetadata();
 
     renderScreen();
     renderLibrarySettings();
+    renderStorageSettings();
     $("set-disconnect").textContent = confirming === "disconnect" ? "Disconnect?" : "Disconnect";
     $("set-disconnect").classList.toggle("pill--danger", confirming === "disconnect");
     $("set-disconnect-note").hidden = confirming !== "disconnect";
 
+    renderHttpsSetting();
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
     $("set-check").disabled = checking;
@@ -441,11 +635,11 @@
     const home = (state && state.home) || {};
     const libraryOf = home.libraryOf || "";
     $("set-library-of").hidden = !libraryOf;
-    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}. Add a folder to keep a library here too.`);
+    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}, and GoonseshTV plays there. Add a folder to keep a library here too.`);
 
     const folders = libraryOf ? [] : (libFolders || []);
     const list = $("set-folders");
-    const key = folders.map((f) => `${f.path}|${f.missing ? 1 : 0}`).join(";") + `#${confirming}`;
+    const key = folders.map((f) => `${f.path}|${f.missing ? 1 : 0}|${f.photos ? 1 : 0}`).join(";") + `#${confirming}`;
     if (list.dataset.key !== key) {
       list.dataset.key = key;
       list.replaceChildren(...folders.map((folder) => {
@@ -455,6 +649,38 @@
         const small = document.createElement("small");
         small.textContent = folder.missing ? `${folder.path} (not found)` : folder.path;
         span.append(small);
+        // Whether its pictures become galleries, and a scan of just this folder.
+        const photos = document.createElement("label");
+        photos.className = "folder-photos";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = !!folder.photos;
+        box.addEventListener("change", async () => {
+          try {
+            await api("libfolders/settings", { path: folder.path, photos: box.checked });
+          } catch (error) {
+            box.checked = !box.checked;
+            text("set-error", error.message);
+            $("set-error").hidden = false;
+          }
+          loadLibFolders();
+        });
+        photos.append(box, " Photos too");
+        span.append(photos);
+        const scan = document.createElement("button");
+        scan.type = "button";
+        scan.className = "pill";
+        scan.textContent = "Scan";
+        scan.disabled = !!folder.missing || !!state.job;
+        scan.addEventListener("click", async () => {
+          try {
+            await api("libfolders/scan", { path: folder.path });
+          } catch (error) {
+            text("set-error", error.message);
+            $("set-error").hidden = false;
+          }
+          refresh();
+        });
         const remove = document.createElement("button");
         remove.type = "button";
         const asking = confirming === `remove:${folder.path}`;
@@ -470,7 +696,7 @@
           loadLibFolders();
           refresh();
         }));
-        li.append(span, remove);
+        li.append(span, scan, remove);
         return li;
       }));
     }
@@ -493,9 +719,112 @@
     }
   }
 
-  // ---- Screen: library photos as background and in the screen saver ----
-  // Which photos, how often and from where is chosen on goonsesh.com's computer page, beside My
-  // Library's other filters; the window only says what is on and opens that page.
+  // ---- Tags and metadata (here, no longer on goonsesh.com's computer page) ----
+
+  async function loadMetadata() {
+    try {
+      metadata = await api("metadata");
+    } catch (error) {
+      metadata = null;
+    }
+    render();
+  }
+
+  function mdNote(message) {
+    text("md-note", message);
+    $("md-note").hidden = !message;
+  }
+
+  async function metadataPost(what, path, body, done) {
+    mdBusy = what;
+    mdNote("");
+    renderMetadata();
+    try {
+      const answer = await api(path, body);
+      if (answer && answer.sources) metadata = answer;
+      if (done) done(answer);
+    } catch (error) {
+      mdNote(error.message || "Couldn't save that.");
+    }
+    mdBusy = "";
+    renderMetadata();
+  }
+
+  function renderMetadata() {
+    const view = metadata;
+    const ready = !!view;
+    $("md-automatic").disabled = !ready || !!mdBusy;
+    $("md-filenames").disabled = !ready || !!mdBusy;
+    $("md-lookup").disabled = !ready || !!mdBusy || !!(view && view.running);
+    if (!ready) return;
+    $("md-automatic").checked = !!view.automatic;
+    $("md-filenames").checked = !!view.fileNames;
+    text("md-lookup", view.running ? "Looking up…" : "Look up");
+    const counts = view.counts || {};
+    text("md-summary", counts.scenes && (counts.asked || counts.found)
+      ? `${(counts.found || 0).toLocaleString()} of ${counts.scenes.toLocaleString()} videos found.`
+      : "Asks again about every video.");
+
+    const sources = view.sources || [];
+    const list = $("md-sources");
+    const key = sources.map((src) => src.endpoint).join(";") + `#${confirming}#${mdBusy}`;
+    if (list.dataset.key !== key) {
+      list.dataset.key = key;
+      list.replaceChildren(...sources.map((source) => {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        span.textContent = source.name;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        const asking = confirming === `md:${source.endpoint}`;
+        remove.className = asking ? "pill pill--danger" : "pill";
+        remove.textContent = asking ? "Remove?" : "Remove";
+        remove.disabled = !!mdBusy;
+        remove.addEventListener("click", () => confirmOnce(`md:${source.endpoint}`, () =>
+          metadataPost("remove", "metadata/sources/delete", { endpoint: source.endpoint })));
+        li.append(span, remove);
+        return li;
+      }));
+    }
+    $("md-sources").hidden = sources.length === 0;
+
+    const added = new Set(sources.map((src) => String(src.endpoint).toLowerCase()));
+    const offers = (view.known || []).filter((known) => !added.has(String(known.endpoint).toLowerCase()));
+    const box = $("md-offers");
+    const offerKey = offers.map((o) => o.id).join(";") + `#${mdAdding}`;
+    if (box.dataset.key !== offerKey) {
+      box.dataset.key = offerKey;
+      box.replaceChildren(...[...offers, { id: "other", name: "Another one" }].map((offer) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "pill";
+        button.textContent = `+ ${offer.name}`;
+        button.addEventListener("click", () => {
+          mdAdding = offer.id;
+          $("md-endpoint").value = "";
+          $("md-key").value = "";
+          mdNote("");
+          renderMetadata();
+          (offer.id === "other" ? $("md-endpoint") : $("md-key")).focus();
+        });
+        return button;
+      }));
+    }
+    $("md-offers").hidden = !!mdAdding;
+    const offer = offers.find((known) => known.id === mdAdding);
+    $("md-form").hidden = !mdAdding;
+    $("md-endpoint-field").hidden = !!offer;
+    text("md-key-label", offer ? `Your ${offer.name} key` : "Your key");
+    $("md-site").hidden = !offer;
+    if (offer) text("md-site", `On your account page at ${String(offer.site || "").replace(/^https:\/\//, "")}.`);
+    $("md-add").disabled = mdBusy === "add";
+    text("md-add", mdBusy === "add" ? "Trying the key…" : "Add");
+  }
+
+  // ---- Screen: library photos as background and in the screensaver ----
+  // Everything about it is chosen here: when, which photos (names, shape, size),
+  // from which computer, and whether galleries come in order. The server keeps the one copy
+  // (goonsesh_screen.go).
 
   let screenLoadedAt = 0;
 
@@ -512,16 +841,375 @@
     render();
   }
 
+  const WALLPAPER_EVERY = [[1, "minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "hour"], [180, "3 hours"], [1440, "day"]];
+  const SAVER_EVERY = [[3, "3 seconds"], [5, "5 seconds"], [8, "8 seconds"], [12, "12 seconds"], [20, "20 seconds"], [60, "minute"]];
+  const SAVER_IDLE = [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"]];
+  let screenBusy = false;
+
+  function fillSelect(id, options, value) {
+    const select = $(id);
+    const key = options.map((o) => o[0]).join(",");
+    if (select.dataset.key !== key) {
+      select.dataset.key = key;
+      select.replaceChildren(...options.map(([v, label]) => {
+        const option = document.createElement("option");
+        option.value = String(v);
+        option.textContent = label;
+        return option;
+      }));
+    }
+    select.value = String(value);
+  }
+
+  async function saveScreen(change) {
+    screenBusy = true;
+    $("set-error").hidden = true;
+    renderScreen();
+    try {
+      screenState = await api("screen", change);
+    } catch (error) {
+      text("set-error", error.message);
+      $("set-error").hidden = false;
+    }
+    screenBusy = false;
+    render();
+  }
+
   function renderScreen() {
     const sc = screenState;
     const shown = !!(sc && sc.allowed && sc.screen && sc.support && (sc.support.wallpaper || sc.support.saver));
-    $("set-screen").hidden = !shown;
+    $("set-menu-screen-row").hidden = !shown;
     if (!shown) return;
     const set = sc.settings || {};
-    const wallpaper = !!(set.wallpaper && sc.support.wallpaper);
-    const saver = !!(set.saver && sc.support.saver);
-    text("scr-note", wallpaper && saver ? "As background and in the screen saver."
-      : wallpaper ? "As background." : saver ? "In the screen saver." : "Off");
+    const support = sc.support || {};
+    const photos = set.photos || {};
+    const wallpaper = !!(set.wallpaper && support.wallpaper);
+    const saver = !!(set.saver && support.saver);
+    text("set-menu-screen", wallpaper && saver ? "Background and screensaver"
+      : wallpaper ? "Background" : saver ? "Screensaver" : "Off");
+
+    $("scr-wallpaper-row").hidden = !support.wallpaper;
+    $("scr-wallpaper").checked = wallpaper;
+    text("scr-wallpaper-note", wallpaper ? "Your own background comes back when this is off." : "");
+    $("scr-wallpaper-every-row").hidden = !wallpaper;
+    fillSelect("scr-wallpaper-every", WALLPAPER_EVERY, set.wallpaperEveryMinutes || 15);
+
+    $("scr-saver-row").hidden = !support.saver;
+    $("scr-saver").checked = saver;
+    $("scr-saver-open").hidden = !saver || support.saverIdle !== "system";
+    text("scr-saver-note", !saver ? ""
+      : support.saverIdle === "system" ? "Pick Goonsesh once in the screensaver settings."
+      : sc.saver && sc.saver.chosen === false ? "Another screensaver is chosen." : "");
+    $("scr-saver-every-row").hidden = !saver;
+    fillSelect("scr-saver-every", SAVER_EVERY, set.saverEverySeconds || 8);
+    $("scr-saver-idle-row").hidden = !saver || support.saverIdle !== "here";
+    fillSelect("scr-saver-idle", SAVER_IDLE, set.saverIdleMinutes || 5);
+
+    const sources = (sc.sources || []).filter((row) => row.library || row.id === (set.source || ""));
+    $("scr-source-row").hidden = sources.length < 2;
+    fillSelect("scr-source", sources.map((row) => [row.id, row.this ? `${row.name} (this one)` : row.online ? row.name : `${row.name} (off)`]), set.source || "");
+
+    ["scr-wallpaper", "scr-wallpaper-every", "scr-next", "scr-saver", "scr-saver-every", "scr-saver-idle",
+      "scr-source"].forEach((id) => { $(id).disabled = screenBusy; });
+
+    renderFilter(photos, set.source || "");
+    text("scr-count", sc.sourceAway ? `${sc.sourceName || "That computer"} is off. Its photos come back when it is on.`
+      : typeof sc.count === "number" ? `${sc.count.toLocaleString()} ${sc.count === 1 ? "photo fits" : "photos fit"}.` : "");
+  }
+
+  // ---- Which photos: the same filter as goonsesh's (built like the website's
+  // filter menu, not a new one). Like FeedFilterPanel there: a short list of
+  // rows, each saying what is set; one opens at a time. Performers, studios and categories open on a
+  // list to tick, most photo albums first with their counts and a search on top; quality, shape and
+  // order are one of a few. The names come from the library the photos come from (screen/names asks
+  // it, another computer's included).
+
+  const SVG = (paths) => `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  const ICON = {
+    user: SVG('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+    film: SVG('<rect x="2" y="2" width="20" height="20" rx="2.18"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>'),
+    tag: SVG('<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><path d="M7 7h.01"/>'),
+    monitor: SVG('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+    shape: SVG('<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>'),
+    order: SVG('<path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>'),
+    chevron: SVG('<path d="M6 9l6 6 6-6"/>'),
+    check: SVG('<path d="M20 6L9 17l-5-5"/>'),
+    search: SVG('<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>'),
+    x: SVG('<path d="M18 6L6 18M6 6l12 12"/>'),
+  };
+  const FILTER_NAMES = [
+    { id: "performer", field: "performers", label: "Performers", noun: "performers", icon: ICON.user },
+    { id: "studio", field: "studios", label: "Studios", noun: "studios", icon: ICON.film },
+    { id: "tag", field: "tags", label: "Categories", noun: "categories", icon: ICON.tag },
+  ];
+  const FILTER_CHOICES = [
+    { id: "quality", field: "quality", label: "Quality", icon: ICON.monitor, none: "any", fallback: "1080",
+      options: [["any", "Any"], ["360", "360p"], ["480", "480p"], ["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["2160", "4K"]],
+      note: "Only photos at least this sharp." },
+    { id: "shape", field: "orientation", label: "Shape", icon: ICON.shape, none: "any", fallback: "landscape",
+      options: [["landscape", "Landscape"], ["portrait", "Portrait"], ["any", "Any"]],
+      note: "Photos of another shape are skipped." },
+    { id: "order", field: "order", label: "Order", icon: ICON.order, none: "random", fallback: "random",
+      options: [["random", "Random photos"], ["galleries", "Galleries in order"]],
+      note: "Galleries in order: a gallery that fits is picked at random and its photos come one after the other. Photos of another shape or quality are skipped." },
+  ];
+  const FILTER_PAGE = 24;
+
+  let filterOpen = "";        // the open row: performer, studio, tag, quality, shape or order
+  let filterQuery = "";       // the search in an open names row
+  let filterFound = null;     // what the search found (null: no search)
+  let filterLists = {};       // per kind of name: { items, page, hasMore, loading }, most albums first
+  let filterFrom = null;      // the library the lists came from: new lists when it changes
+  let filterSearchTimer = 0;
+  let filterDom = null;
+
+  const currentPhotos = () => ((screenState && screenState.settings && screenState.settings.photos) || {});
+  const choiceValue = (def, photos) => {
+    const value = String(photos[def.field] || def.fallback);
+    return def.options.some(([key]) => key === value) ? value : def.fallback;
+  };
+
+  function el(tag, className, html) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (html) node.innerHTML = html;
+    return node;
+  }
+
+  // The rows are made once; each render only says what is set, so the search keeps its focus.
+  function filterSection(def) {
+    const wrap = el("div", "filter__section");
+    const row = el("div", "filter__row");
+    const main = el("button", "filter__rowMain");
+    main.type = "button";
+    const value = el("span", "filter__rowValue");
+    const label = el("span", "filter__rowLabel");
+    label.textContent = def.label;
+    main.append(el("span", "filter__rowIcon", def.icon), label, value, el("span", "filter__rowChevron", ICON.chevron));
+    main.addEventListener("click", () => openFilter(def.id));
+    const clear = el("button", "filter__rowClear", ICON.x);
+    clear.type = "button";
+    clear.title = "Clear";
+    clear.setAttribute("aria-label", `Clear ${def.label.toLowerCase()}`);
+    clear.addEventListener("click", () => {
+      const photos = currentPhotos();
+      saveScreen({ photos: { ...photos, [def.field]: def.options ? def.none : [] } });
+    });
+    row.append(main, clear);
+    const body = el("div", "filter__body");
+    wrap.append(row, body);
+    return { def, wrap, main, value, clear, body };
+  }
+
+  function buildFilter() {
+    const box = $("scr-filter");
+    const sections = {};
+    FILTER_NAMES.forEach((def) => {
+      const part = filterSection(def);
+      const search = el("label", "filter__search");
+      const input = el("input");
+      input.type = "text";
+      input.placeholder = `Search ${def.noun}…`;
+      input.setAttribute("aria-label", `Search ${def.noun}`);
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      const wipe = el("button", "filter__searchClear", ICON.x);
+      wipe.type = "button";
+      wipe.setAttribute("aria-label", "Clear search");
+      input.addEventListener("input", () => {
+        filterQuery = input.value;
+        clearTimeout(filterSearchTimer);
+        filterSearchTimer = setTimeout(searchFilter, 220);
+        renderScreen();
+      });
+      input.addEventListener("keydown", (event) => { if (event.key === "Escape") openFilter(def.id); });
+      wipe.addEventListener("click", () => {
+        input.value = "";
+        filterQuery = "";
+        filterFound = null;
+        renderScreen();
+        input.focus();
+      });
+      search.append(el("span", "filter__searchIcon", ICON.search), input, wipe);
+      const list = el("div", "filter__options");
+      part.body.append(search, list);
+      Object.assign(part, { input, wipe, list });
+      sections[def.id] = part;
+    });
+    FILTER_CHOICES.forEach((def) => {
+      const part = filterSection(def);
+      const segments = el("div", "filter__segments");
+      segments.style.gridTemplateColumns = `repeat(${def.options.length}, 1fr)`;
+      part.buttons = def.options.map(([key, text]) => {
+        const button = el("button", "filter__rung");
+        button.type = "button";
+        button.textContent = text;
+        button.addEventListener("click", () => saveScreen({ photos: { ...currentPhotos(), [def.field]: key } }));
+        segments.append(button);
+        return [key, button];
+      });
+      const note = el("p", "filter__note");
+      note.textContent = def.note;
+      part.body.append(segments, note);
+      sections[def.id] = part;
+    });
+    const names = el("div", "filter__group");
+    FILTER_NAMES.forEach((def) => names.append(sections[def.id].wrap));
+    const choices = el("div", "filter__group");
+    FILTER_CHOICES.forEach((def) => choices.append(sections[def.id].wrap));
+    box.replaceChildren(names, choices);
+    filterDom = sections;
+  }
+
+  function openFilter(id) {
+    filterOpen = filterOpen === id ? "" : id;
+    filterQuery = "";
+    filterFound = null;
+    clearTimeout(filterSearchTimer);
+    const part = filterDom && filterDom[id];
+    if (part && part.input) part.input.value = "";
+    if (filterOpen && FILTER_NAMES.some((def) => def.id === filterOpen) && !filterLists[filterOpen]) loadFilterList(filterOpen, false);
+    renderScreen();
+    if (filterOpen && part && part.input) part.input.focus();
+  }
+
+  async function loadFilterList(kind, more) {
+    const list = filterLists[kind] || { items: [], page: 0, hasMore: true, loading: false };
+    if (list.loading || (more && !list.hasMore)) return;
+    filterLists[kind] = list;
+    list.loading = true;
+    renderScreen();
+    const page = more ? list.page + 1 : 1;
+    try {
+      const data = await api(`screen/names?${new URLSearchParams({ type: kind, page: String(page), per_page: String(FILTER_PAGE) })}`);
+      if (filterLists[kind] !== list) return;
+      list.items = more ? [...list.items, ...(data.items || [])] : (data.items || []);
+      list.page = page;
+      list.hasMore = !!data.hasMore;
+      list.error = "";
+    } catch (error) {
+      list.error = error.message;
+      list.hasMore = false;
+    }
+    list.loading = false;
+    renderScreen();
+  }
+
+  async function searchFilter() {
+    const kind = filterOpen;
+    const query = filterQuery.trim();
+    if (!query) {
+      filterFound = null;
+      renderScreen();
+      return;
+    }
+    let found = [];
+    try {
+      const data = await api(`screen/names?${new URLSearchParams({ type: kind, q: query, per_page: String(FILTER_PAGE) })}`);
+      found = data.items || [];
+    } catch (error) { /* nothing found */ }
+    if (filterOpen !== kind || filterQuery.trim() !== query) return;
+    filterFound = found;
+    renderScreen();
+  }
+
+  function toggleName(def, item) {
+    const photos = currentPhotos();
+    const chosen = photos[def.field] || [];
+    const id = Number(item.id);
+    const next = chosen.some((ref) => Number(ref.id) === id)
+      ? chosen.filter((ref) => Number(ref.id) !== id)
+      : [...chosen, { id, name: item.name }];
+    saveScreen({ photos: { ...photos, [def.field]: next } });
+  }
+
+  function nameOption(def, item, on) {
+    const button = el("button", on ? "filter__option is-on" : "filter__option");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(on));
+    button.disabled = screenBusy;
+    const name = el("span", "filter__optionName");
+    name.textContent = item.name || `#${item.id}`;
+    button.append(name);
+    const count = Number(item.albums);
+    if (count > 0) {
+      const counted = el("span", "filter__optionCount");
+      counted.textContent = count >= 1000 ? `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(count);
+      button.append(counted);
+    }
+    button.append(el("span", "filter__optionCheck", ICON.check));
+    button.addEventListener("click", () => toggleName(def, item));
+    return button;
+  }
+
+  function renderFilter(photos, from) {
+    if (!filterDom) buildFilter();
+    if (filterFrom !== from) {
+      // Another library: its own names.
+      filterFrom = from;
+      filterLists = {};
+      filterFound = null;
+      if (FILTER_NAMES.some((def) => def.id === filterOpen)) loadFilterList(filterOpen, false);
+    }
+    FILTER_NAMES.forEach((def) => {
+      const part = filterDom[def.id];
+      const chosen = photos[def.field] || [];
+      const open = filterOpen === def.id;
+      part.wrap.classList.toggle("is-open", open);
+      part.main.setAttribute("aria-expanded", String(open));
+      const names = chosen.map((ref) => ref.name || `#${ref.id}`);
+      part.value.textContent = names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0] || "Any";
+      part.value.classList.toggle("is-set", names.length > 0);
+      part.clear.hidden = !names.length;
+      part.clear.disabled = screenBusy;
+      part.body.hidden = !open;
+      if (!open) return;
+      part.wipe.hidden = !filterQuery;
+      const picked = new Set(chosen.map((ref) => Number(ref.id)));
+      const rows = [];
+      if (filterQuery.trim()) {
+        if (filterFound === null) rows.push(el("p", "filter__empty", "…"));
+        else if (!filterFound.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: "Nothing found." }));
+        else filterFound.forEach((item) => rows.push(nameOption(def, item, picked.has(Number(item.id)))));
+      } else {
+        const list = filterLists[def.id] || { items: [], loading: true };
+        // What is chosen first, then the rest by albums.
+        chosen.forEach((ref) => rows.push(nameOption(def, ref, true)));
+        list.items.filter((item) => !picked.has(Number(item.id))).forEach((item) => rows.push(nameOption(def, item, false)));
+        if (list.loading) rows.push(el("p", "filter__empty", "…"));
+        else if (list.error && !rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: list.error }));
+        else if (!rows.length) rows.push(Object.assign(el("p", "filter__empty"), { textContent: `No photo album has ${def.noun} yet.` }));
+        else if (list.hasMore) {
+          const more = el("button", "filter__more");
+          more.type = "button";
+          more.textContent = "Show more";
+          more.addEventListener("click", () => loadFilterList(def.id, true));
+          rows.push(more);
+        }
+      }
+      // Keep the list where it was scrolled to.
+      const top = part.list.scrollTop;
+      part.list.replaceChildren(...rows);
+      part.list.scrollTop = top;
+    });
+    FILTER_CHOICES.forEach((def) => {
+      const part = filterDom[def.id];
+      const value = choiceValue(def, photos);
+      const open = filterOpen === def.id;
+      part.wrap.classList.toggle("is-open", open);
+      part.main.setAttribute("aria-expanded", String(open));
+      part.value.textContent = (def.options.find(([key]) => key === value) || [value, value])[1];
+      part.value.classList.toggle("is-set", value !== def.none);
+      // Order has no "nothing set": random is a choice too.
+      part.clear.hidden = def.id === "order" || value === def.none;
+      part.clear.disabled = screenBusy;
+      part.body.hidden = !open;
+      part.buttons.forEach(([key, button]) => {
+        button.classList.toggle("is-on", key === value);
+        button.setAttribute("aria-pressed", String(key === value));
+        button.disabled = screenBusy;
+      });
+    });
   }
 
   // ---- folder picker -----------------------------------------------------
@@ -529,28 +1217,65 @@
   const PICKER_PURPOSE = {
     settings: "",
     folder: "",
-    stash: "Choose the folder that holds Stash's config.yml. Where that is:",
+    stash: "Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder. Where Stash keeps it:",
     moved: "",
+    storage: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
+    move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
   };
 
   // The one folder picker: in the setup's library step, or in the settings' library.
   function placePicker(purpose) {
-    const home = purpose === "settings" ? $("set-picker-slot") : $("locate-stash").parentNode;
+    const slot = purpose === "settings" ? $("set-picker-slot") : purpose === "move" ? $("set-storage-slot") : null;
+    const home = slot || $("locate-stash").parentNode;
     const picker = $("browser");
     if (picker.parentNode !== home) {
-      if (purpose === "settings") home.append(picker);
+      if (slot) home.append(picker);
       else home.insertBefore(picker, $("locate-stash"));
     }
+    // The move's picker opens right under its Move button, not below the list.
+    $("set-storage-slot").hidden = purpose !== "move";
   }
 
   function pickerError() {
-    return picking === "settings" ? "set-error" : "library-error";
+    return picking === "settings" || picking === "move" ? "set-error" : "library-error";
+  }
+
+  // The title of the system's folder dialog, by what the folder is for.
+  function pickTitle(purpose) {
+    switch (purpose) {
+      case "stash": return "Choose your Stash folder or Goonsesh Server folder";
+      case "storage":
+      case "move": return "Choose where your library's files go";
+      case "moved": return `Where is ${pickingFor} on this computer?`;
+      default: return "Choose a folder with your videos and photos";
+    }
+  }
+
+  // In the app: the system's own dialog (Finder, Explorer, the Linux file chooser). A browser tab
+  // keeps the list below: its folders are on the server's computer.
+  async function pickNative(purpose) {
+    let result;
+    try {
+      result = await api("pick", { title: pickTitle(purpose), hidden: purpose === "stash" });
+    } catch (error) {
+      text(pickerError(), error.message);
+      $(pickerError()).hidden = false;
+      return;
+    }
+    if (!result || !result.path) return; // cancelled
+    browsing = result.path;
+    await choose();
   }
 
   function openPicker(purpose, forFolder) {
-    placePicker(purpose);
     picking = purpose;
     pickingFor = forFolder || "";
+    if (state && state.canPick) {
+      $(pickerError()).hidden = true;
+      pickNative(purpose);
+      return;
+    }
+    placePicker(purpose);
     const hint = purpose === "moved" ? `Where is ${pickingFor} on this computer?` : PICKER_PURPOSE[purpose];
     text("browser-purpose", hint);
     $("browser-purpose").hidden = !hint;
@@ -563,6 +1288,7 @@
 
   function closePicker() {
     $("browser").hidden = true;
+    $("set-storage-slot").hidden = true;
     render();
   }
 
@@ -650,7 +1376,7 @@
   $("choose-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("start-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("back-to-stash").addEventListener("click", () => { mode = "stash"; render(); });
-  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved }));
+  $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
   $("add-folder").addEventListener("click", () => openPicker("folder"));
   $("locate-stash").addEventListener("click", () => openPicker("stash"));
   $("browser-up").addEventListener("click", (event) => browse(event.currentTarget.dataset.parent || ""));
@@ -660,7 +1386,9 @@
     if (typed) browse(typed);
   });
   $("browser-cancel").addEventListener("click", closePicker);
-  $("browser-choose").addEventListener("click", async () => {
+  $("browser-choose").addEventListener("click", () => choose());
+  // The folder in `browsing` is the one: from the list's "Use this folder" or the system's dialog.
+  async function choose() {
     if (!browsing) return;
     if (picking === "stash") {
       try {
@@ -685,17 +1413,38 @@
       loadLibFolders();
       refresh();
       return;
+    } else if (picking === "storage") {
+      try {
+        storageChoice = await api("storage/check", { path: browsing });
+      } catch (error) {
+        text("library-error", error.message);
+        $("library-error").hidden = false;
+        return;
+      }
+    } else if (picking === "move") {
+      $("set-error").hidden = true;
+      try {
+        await api("storage", { path: browsing });
+      } catch (error) {
+        text("set-error", error.message);
+        $("set-error").hidden = false;
+        return;
+      }
+      closePicker();
+      refresh();
+      return;
     } else if (picking === "moved") {
       moved[pickingFor] = browsing;
     } else if (!folders.includes(browsing)) {
       folders.push(browsing);
     }
     closePicker();
-  });
-  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked }));
+  }
+  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     view = view === "settings" ? "home" : "settings";
+    settingsPage = "";
     if (view === "settings") {
       loadScreen();
       loadLibFolders();
@@ -706,6 +1455,12 @@
     if (wantSignIn && state && !state.setupDone) {
       wantSignIn = false;
       waitingForBrowser = false;
+    } else if (state && !state.setupDone) {
+      mode = "";
+      chosen = true;
+    } else if (view === "settings" && settingsPage) {
+      settingsPage = "";
+      $("set-error").hidden = true;
     } else {
       view = "home";
     }
@@ -733,10 +1488,112 @@
   $("set-check").addEventListener("click", () => checkForUpdate(false));
   $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
-  $("set-hashes").addEventListener("change", (event) => saveSetting({ fingerprintsPaused: !event.target.checked }, event.target));
+  $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
+  $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
+  $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
+  $("set-tv-channel").addEventListener("change", (event) => saveSetting({ tvStreamChannel: event.target.value }));
+  // The stream's address and the playlist for TV apps, each with its Copy.
+  for (const [field, button] of [["set-tv-stream-url", "set-tv-stream-copy"], ["set-tv-playlist-url", "set-tv-playlist-copy"]]) {
+    $(button).addEventListener("click", async () => {
+      const url = $(field).value;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch (_) {
+        $(field).select();
+        document.execCommand("copy");
+      }
+      text(button, "Copied");
+      setTimeout(() => text(button, "Copy"), 2000);
+    });
+  }
+  $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
+  $("set-hashes-info").addEventListener("click", (event) => {
+    const open = $("set-hashes-more").hidden;
+    $("set-hashes-more").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  document.querySelectorAll(".set-menu__item").forEach((item) => item.addEventListener("click", () => {
+    settingsPage = item.dataset.page;
+    $("set-error").hidden = true;
+    if (settingsPage === "metadata") loadMetadata();
+    if (settingsPage === "library") loadLibFolders();
+    if (settingsPage === "screen") loadScreen();
+    render();
+    window.scrollTo(0, 0);
+  }));
+  $("md-cancel").addEventListener("click", () => { mdAdding = ""; renderMetadata(); });
+  $("md-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const offer = ((metadata && metadata.known) || []).find((known) => known.id === mdAdding);
+    const endpoint = offer ? offer.endpoint : $("md-endpoint").value.trim();
+    const apiKey = $("md-key").value.trim();
+    if (!endpoint || !apiKey) return;
+    metadataPost("add", "metadata/sources", { endpoint, apiKey }, () => {
+      mdAdding = "";
+      mdNote("Added. Your videos are being looked up now.");
+    });
+  });
+  $("md-automatic").addEventListener("change", (event) => metadataPost("switch", "metadata/settings", { automatic: event.target.checked }));
+  $("md-filenames").addEventListener("change", (event) => metadataPost("switch", "metadata/settings", { fileNames: event.target.checked }));
+  $("md-lookup").addEventListener("click", () => metadataPost("lookup", "metadata/lookup", { again: true }, (answer) => {
+    mdNote(answer && answer.started ? "Looking your videos up." : "Already looking them up.");
+    loadMetadata();
+  }));
   $("manage").addEventListener("click", () => openExternal("manage"));
-  $("scr-open").addEventListener("click", () => openExternal("screen"));
+  $("scr-wallpaper").addEventListener("change", (event) => saveScreen({ wallpaper: event.target.checked }));
+  $("scr-wallpaper-every").addEventListener("change", (event) => saveScreen({ wallpaperEveryMinutes: Number(event.target.value) }));
+  $("scr-next").addEventListener("click", async () => {
+    screenBusy = true;
+    renderScreen();
+    try { screenState = await api("screen/next", {}); } catch (error) { /* no photo right now */ }
+    screenBusy = false;
+    render();
+  });
+  $("scr-saver").addEventListener("change", (event) => saveScreen({ saver: event.target.checked }));
+  $("scr-saver-open").addEventListener("click", () => api("screen/saver/settings", {}).catch(() => null));
+  $("scr-saver-every").addEventListener("change", (event) => saveScreen({ saverEverySeconds: Number(event.target.value) }));
+  $("scr-saver-idle").addEventListener("change", (event) => saveScreen({ saverIdleMinutes: Number(event.target.value) }));
+  $("scr-source").addEventListener("change", (event) => saveScreen({ source: event.target.value, photos: { orientation: "landscape", quality: "1080" } }));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
+  $("storage-change").addEventListener("click", () => openPicker("storage"));
+  $("other-info").addEventListener("click", (event) => {
+    const open = $("other-note").hidden;
+    $("other-note").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  // Another browser than the one the app opens: the same sign-in link, to copy. Nothing is opened.
+  $("signin-other").addEventListener("click", async () => {
+    $("connect-error").hidden = true;
+    const result = await api("open", { target: "signin", copy: true }).catch((error) => {
+      text("connect-error", error.message);
+      $("connect-error").hidden = false;
+      return null;
+    });
+    if (!result || !result.url) return;
+    $("signin-url").value = result.url;
+    $("signin-copy").hidden = false;
+    $("signin-other").hidden = true;
+    $("signin-url").select();
+  });
+  $("signin-copy-go").addEventListener("click", async () => {
+    const url = $("signin-url").value;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch (_) {
+      $("signin-url").select();
+      document.execCommand("copy");
+    }
+    text("signin-copy-go", "Copied");
+    setTimeout(() => text("signin-copy-go", "Copy"), 2000);
+    waitingForBrowser = true;
+    render();
+  });
+  $("share-info").addEventListener("click", (event) => {
+    const open = $("share-note").hidden;
+    $("share-note").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
+  $("set-storage").addEventListener("click", () => openPicker("move"));
   $("set-use-other").addEventListener("click", (event) => {
     const id = event.currentTarget.dataset.id;
     confirmOnce(`other:${id}`, async () => {

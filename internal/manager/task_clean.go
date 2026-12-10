@@ -153,6 +153,7 @@ func newCleanFilter(c *config.Config) *cleanFilter {
 			extensionConfig:   newExtensionConfig(c),
 			stashPaths:        c.GetStashPaths(),
 			generatedPath:     c.GetGeneratedPath(),
+			ownPaths:          goonseshOwnPaths(c),
 			videoExcludeRegex: generateRegexps(c.GetExcludes()),
 			imageExcludeRegex: generateRegexps(c.GetImageExcludes()),
 			stashIgnoreFilter: file.NewStashIgnoreFilter(),
@@ -185,7 +186,7 @@ func (f *cleanFilter) Accept(ctx context.Context, path string, info fs.FileInfo,
 		return false
 	}
 
-	if fsutil.IsPathInDir(generatedPath, path) {
+	if fsutil.IsPathInDir(generatedPath, path) || fsutil.IsPathInDirs(f.ownPaths, path) {
 		logger.Infof("%s is in generated path. Marking to clean: %q", fileOrFolder, path)
 		return false
 	}

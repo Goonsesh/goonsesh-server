@@ -519,11 +519,13 @@ func (qb *galleryFilterHandler) averageResolutionCriterionHandler(resolution *mo
 			f.addLeftJoin("images", "", "images_join.image_id = images.id")
 			f.addLeftJoin("images_files", "", "images.id = images_files.image_id")
 			f.addLeftJoin("image_files", "", "images_files.file_id = image_files.file_id")
+			// Goonsesh: a clip's size is its video's (image clips have no image_files row).
+			f.addLeftJoin("video_files", "", "images_files.file_id = video_files.file_id")
 
 			mn := resolution.Value.GetMinResolution()
 			mx := resolution.Value.GetMaxResolution()
 
-			const widthHeight = "avg(MIN(image_files.width, image_files.height))"
+			const widthHeight = "avg(MIN(COALESCE(image_files.width, video_files.width), COALESCE(image_files.height, video_files.height)))"
 
 			switch resolution.Modifier {
 			case models.CriterionModifierEquals:

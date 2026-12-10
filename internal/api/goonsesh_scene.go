@@ -64,6 +64,10 @@ type goonseshSceneDetail struct {
 	LastPlayedAt   string             `json:"lastPlayedAt,omitempty"`
 	Organized      bool               `json:"organized"`
 	Files          []goonseshFileInfo `json:"files"`
+	// Who gave it its cover, when somebody did: "member" (the owner chose it) or "photo" (one of its
+	// photo sets did, goonsesh_covers.go); empty while it is the scan's own frame. A copy into the
+	// cloud takes such a cover along.
+	CoverBy string `json:"coverBy,omitempty"`
 	goonseshSceneHistory
 }
 
@@ -71,7 +75,7 @@ func goonseshSceneDetailFor(ctx context.Context, repo models.Repository, scene *
 	detail := goonseshSceneDetail{
 		Details: scene.Details, Code: scene.Code, Director: scene.Director, Organized: scene.Organized,
 		AddedAt:      scene.CreatedAt.Format(time.RFC3339),
-		PlayDuration: scene.PlayDuration, Files: []goonseshFileInfo{},
+		PlayDuration: goonseshFinite(scene.PlayDuration), Files: []goonseshFileInfo{},
 	}
 	detail.goonseshScene = goonseshSceneFor(ctx, repo, scene)
 	var err error
@@ -79,6 +83,7 @@ func goonseshSceneDetailFor(ctx context.Context, repo models.Repository, scene *
 		detail.ProductionDate = scene.ProductionDate.String()
 	}
 	detail.Galleries = goonseshSceneGalleries(ctx, repo, scene)
+	detail.CoverBy = goonseshSceneCoverBy(ctx, repo, scene)
 	detail.goonseshSceneHistory = goonseshHistoryFor(ctx, repo, scene)
 	if detail.PlayCount, err = repo.Scene.CountViews(ctx, scene.ID); err != nil {
 		return detail, err
@@ -89,8 +94,8 @@ func goonseshSceneDetailFor(ctx context.Context, repo models.Repository, scene *
 	if err := scene.LoadFiles(ctx, repo.Scene); err == nil {
 		for _, f := range scene.Files.List() {
 			detail.Files = append(detail.Files, goonseshFileInfo{
-				Name: f.Basename, Size: f.Size, Duration: f.Duration, Width: f.Width, Height: f.Height,
-				Format: f.Format, VideoCodec: f.VideoCodec, AudioCodec: f.AudioCodec, FrameRate: f.FrameRate,
+				Name: f.Basename, Size: f.Size, Duration: goonseshFinite(f.Duration), Width: f.Width, Height: f.Height,
+				Format: f.Format, VideoCodec: f.VideoCodec, AudioCodec: f.AudioCodec, FrameRate: goonseshFinite(f.FrameRate),
 				BitRate: f.BitRate, Path: f.Path,
 				OSHash: f.Fingerprints.GetString(models.FingerprintTypeOshash),
 				PHash:  goonseshPHash(f.Fingerprints),
@@ -396,6 +401,10 @@ func goonseshSceneCredits(repo models.Repository) http.HandlerFunc {
 			default:
 				return errors.New("unknown type")
 			}
+			// Its albums share its names.
+			if err := goonseshShareWithAlbums(ctx, repo, scene.ID, partial); err != nil {
+				return err
+			}
 			_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
 			return err
 		})
@@ -584,9 +593,16 @@ func goonseshMarkFilter(ctx context.Context, repo models.Repository, only string
 	return &models.HierarchicalMultiCriterionInput{Value: []string{strconv.Itoa(id)}, Modifier: models.CriterionModifierIncludes}, nil
 }
 
-// goonseshPHash: the perceptual hash as the databases print it (hex).
+// goonseshPHash: the perceptual hash as the databases print it (hex); "" while it is not made yet.
+// Not Stash's Fingerprints.GetInt64: its nil check is the wrong way round, so it panics for a video
+// without a phash (every new video until the generate step reaches it, and every one it fails on)
+// and answers 0 for one with a phash. The panic took the video's whole page down.
 func goonseshPHash(fingerprints models.Fingerprints) string {
-	if value := fingerprints.GetInt64(models.FingerprintTypePhash); value != 0 {
+	fingerprint := fingerprints.For(models.FingerprintTypePhash)
+	if fingerprint == nil {
+		return ""
+	}
+	if value := fingerprint.Int64(); value != 0 {
 		return strconv.FormatUint(uint64(value), 16)
 	}
 	return ""

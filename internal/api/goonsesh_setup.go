@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,6 +60,7 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.Get(goonseshSetupPath+"/state", s.goonseshSetupState(agent))
 		r.Get(goonseshSetupPath+"/folders", goonseshSetupFolders)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stash", goonseshSetupLocateStash)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/pick", goonseshSetupPick)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/finish", s.goonseshSetupFinish(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/scan", goonseshHomeScan)
@@ -69,8 +71,23 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders", goonseshAddFolder)
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/delete", goonseshRemoveFolder)
 		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/library", goonseshHomeUseLibraryOf(agent))
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/settings", goonseshFolderSettings)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/scan", goonseshScanNow)
+		// "They're gone": forget a folder's missing files (home screen).
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/libfolders/clean", goonseshCleanNow)
+		// The window's "Metadata" (the computer's settings are in its app, no longer on
+		// goonsesh.com's computer page): the same handlers as /goonsesh/api/metadata.
+		r.With(goonseshAppOnly).Get(goonseshSetupPath+"/metadata", goonseshMetadataHandler(s.manager.Repository))
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/sources", goonseshMetadataAddSource)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/sources/delete", goonseshMetadataRemoveSource)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/settings", goonseshMetadataSettings)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/metadata/lookup", goonseshLookupNow)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/update", goonseshHomeUpdate(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/settings", goonseshHomeSettings)
+		// Where the files are, chosen at setup and moved later (goonsesh_storage.go).
+		r.Get(goonseshSetupPath+"/storage", goonseshStorageGet)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/storage/check", goonseshStorageCheckBeforeSetup)
+		r.With(goonseshAppOnly, goonseshSetupWrite).Post(goonseshSetupPath+"/storage", goonseshStorageMove)
 		// The window's "Screen" settings: the same as goonsesh.com's computer page (goonsesh_screen.go).
 		r.Get(goonseshSetupPath+"/screen", goonseshScreenGet)
 		r.Get(goonseshSetupPath+"/screen/names", goonseshScreenNames(s.manager.Repository))
@@ -97,15 +114,39 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 
 // goonseshNewSystemRedirect sends "/" (and Stash's own /setup) to our setup screen while nothing is
 // set up yet, so the first thing a member sees is goonsesh, not Stash's wizard.
-func goonseshNewSystemRedirect(w http.ResponseWriter, r *http.Request) bool {
+//
+// Set up but not signed in, "/" goes there too: the screen then asks for the sign-in. A tester on
+// Linux (2026-12-04) chose his folders, opened the address and met Stash's own pages with all their
+// settings, and only later saw he had skipped signing in. Only "/": Stash's own pages stay where they
+// are for whoever goes to them, and only for a request the setup screen would answer.
+func goonseshNewSystemRedirect(w http.ResponseWriter, r *http.Request, paired bool) bool {
 	if !config.GetInstance().IsNewSystem() {
-		return false
+		if paired || r.URL.Path != "/" || !goonseshMaySeeSetup(r) {
+			return false
+		}
+		http.Redirect(w, r, goonseshSetupPath, http.StatusFound)
+		return true
 	}
 	if r.URL.Path == "/" || r.URL.Path == "/setup" || strings.HasPrefix(r.URL.Path, "/setup/") {
 		http.Redirect(w, r, goonseshSetupPath, http.StatusFound)
 		return true
 	}
 	return false
+}
+
+// goonseshMaySeeSetup: the setup screen would answer this request rather than refuse it (the rules of
+// goonseshLocalOnly and goonseshSetupOnThisComputer). This handler runs before the middleware that
+// reads the address, so it looks at the connection itself.
+func goonseshMaySeeSetup(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !isLocalIP(ip) || !localHostHeader(r.Host) {
+		return false
+	}
+	return ip.IsLoopback() || !goonsesh.SetupOnThisComputerOnly()
 }
 
 func serveSetupAsset(name, contentType string) http.HandlerFunc {
@@ -133,8 +174,8 @@ func goonseshLocalOnly(next http.Handler) http.Handler {
 }
 
 // goonseshSetupOnThisComputer is the setup screen's own rule on top of goonseshLocalOnly: the app
-// answers it on its own computer only (see the top of this file). Only the setup — a television in
-// the house (goonsesh_tv_device.go) is another device by design and has its own key.
+// answers it on its own computer only (see the top of this file). Only the setup: GoonseshTV's stream
+// in the house (goonsesh_tv_stream.go) is for the other devices there by design.
 func goonseshSetupOnThisComputer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, err := getRequestIPFromCtx(r.Context())
@@ -162,6 +203,11 @@ func localHostHeader(hostport string) bool {
 		return isLocalIP(ip)
 	}
 	if !strings.Contains(host, ".") {
+		return true
+	}
+	// One of this computer's own names over https (192-168-0-2.<label>.goonsesh.net, tlscert.go):
+	// it points into the home network and the certificate is this computer's.
+	if goonseshCerts != nil && goonseshCerts.OwnsName(host) {
 		return true
 	}
 	for _, suffix := range []string{".local", ".lan", ".home.arpa", ".internal"} {
@@ -242,13 +288,19 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			"setupDone":      setupDone,
 			// Shown in the desktop app's own window (not a browser tab): "Done" closes it to the menu bar.
 			"inApp": goonsesh.InApp() && requestIsLoopback(r),
+			// The system's folder dialog instead of the window's folder list (goonseshSetupPick).
+			"canPick": goonsesh.CanPickFolder() && requestIsLoopback(r),
 			// Where the app lives once its window is closed.
 			"trayPlace": trayPlace(),
 			"update":    agent.Update(),
+			// The https certificate and this computer's names (settings, "Secure connection").
+			"https":          agent.Certs().Status(),
+			"httpsAddresses": agent.HTTPSAddresses(),
 			// This screen is on the server's own computer: the server opens the browser for signing in.
 			"onThisComputer": requestIsLoopback(r),
 			"job":            currentSetupJob(mgr),
 			"sceneCount":     0,
+			"storage":        goonseshStorageState(mgr.Config),
 		}
 		if setupDone {
 			var count int
@@ -274,6 +326,44 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 func requestIsLoopback(r *http.Request) bool {
 	ip, err := getRequestIPFromCtx(r.Context())
 	return err == nil && ip.IsLoopback()
+}
+
+// requestFromThisComputer: a browser on this computer sent it, by its loopback or by one of this
+// computer's own network addresses (goonsesh.com may reach it either way).
+func requestFromThisComputer(r *http.Request) bool {
+	ip, err := getRequestIPFromCtx(r.Context())
+	if err != nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if n, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// goonseshShowWindowHere: POST /goonsesh/api/window — goonsesh.com's My Library, in a browser on
+// this computer, brings the app's window up (clicking this computer in the cloud
+// menu opens Goonsesh Server). Only from this computer, and only on its own address, never through
+// the relay: nobody else puts the window on this screen.
+func goonseshShowWindowHere(w http.ResponseWriter, r *http.Request) {
+	if !requestFromThisComputer(r) {
+		writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "Only from a browser on this computer."})
+		return
+	}
+	if !goonsesh.ShowWindow() {
+		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "Goonsesh Server runs without a window here."})
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"shown": true})
 }
 
 // --- folder browser ---------------------------------------------------------------------------
@@ -378,7 +468,7 @@ func goonseshSetupLocateStash(w http.ResponseWriter, r *http.Request) {
 	install := goonsesh.SetStashLocation(in.Path)
 	if install == nil {
 		writeGoonseshJSON(w, http.StatusNotFound, map[string]string{
-			"error": "No Stash library in this folder. Choose the folder that holds Stash's config.yml.",
+			"error": "No library in this folder. Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder.",
 		})
 		return
 	}
@@ -398,6 +488,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Target string `json:"target"`
+			Copy   bool   `json:"copy"` // only the address, to open in another browser by hand
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
@@ -409,8 +500,6 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 			url = agent.Status().ConnectURL
 		case "library":
 			url = agent.WebBase() + "/mylibrary"
-		case "screen": // photos on this computer's screen: chosen on goonsesh.com's computer page
-			url = agent.WebBase() + "/mylibrary/computer?computer=" + agent.Status().ServerID + "#screen"
 		case "update": // how to install a newer version by hand, where the app cannot do it itself
 			url = agent.WebBase() + "/mylibrary/connect?update=1"
 		case "manage":
@@ -427,7 +516,7 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 		// Signing in and the library go to goonsesh as this computer serves it (webapp.go): the member
 		// signs in where they will use it, in whichever browser is theirs.
 		url = onThisComputer(agent, url, in.Target, requestIsLoopback(r), requestHostname(r))
-		if requestIsLoopback(r) && desktop.IsDesktop() {
+		if !in.Copy && requestIsLoopback(r) && desktop.IsDesktop() {
 			desktop.OpenInBrowser(url)
 			writeGoonseshJSON(w, http.StatusOK, map[string]any{"opened": true, "url": url})
 			return
@@ -436,10 +525,11 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 	}
 }
 
-// onThisComputer moves a goonsesh.com address for signing in or the library to the web app this
-// server hands out itself, at the address the setup screen was opened by: localhost on this computer,
-// its home network address from another device. goonsesh.com when the web app is off or that host is
-// not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
+// onThisComputer picks where Sign in, My Library and Update open: goonsesh.com for signing in, and for
+// the rest where goonsesh.com reaches this computer by name (NamedReach), with the address of the web
+// app this server hands out itself attached for the page's fallback; else that web app, at the address
+// the setup screen was opened by (localhost here, the home network address from another device).
+// goonsesh.com as it is when the web app is off or that host is not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
 // lead.
 func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, host string) string {
 	if url == "" || target != "signin" && target != "library" && target != "update" && target != "screen" || !strings.HasPrefix(url, agent.WebBase()) {
@@ -452,7 +542,31 @@ func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, ho
 	if local == "" {
 		return url
 	}
+	// goonsesh.com itself where it reaches this computer by name over https: the member uses goonsesh
+	// at its one address. The page is told where goonsesh as this computer serves it is, for when this
+	// browser refuses to reach the computer after all (a permission said no): then it offers that.
+	// Signing in always: connecting is goonsesh's business alone (its callables, no request to this
+	// computer), and the member is usually signed in on goonsesh.com already, never on this copy.
+	if target == "signin" || agent.NamedReach() == "ok" {
+		return withComputerHere(url, local, agent.Status().ServerID)
+	}
 	return local + strings.TrimPrefix(url, agent.WebBase())
+}
+
+// withComputerHere adds goonsesh as this computer serves it to a goonsesh.com address (computerHere,
+// and the server's id where it has one), for the page's fallback.
+func withComputerHere(address, local, serverID string) string {
+	u, err := neturl.Parse(address)
+	if err != nil {
+		return address
+	}
+	query := u.Query()
+	query.Set("computerHere", local)
+	if serverID != "" {
+		query.Set("computerHereId", serverID)
+	}
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 // requestHostname is the host the browser asked for, without the port.
@@ -477,6 +591,13 @@ type setupFinishInput struct {
 	// Other mode: no library here; this computer shows the photos of the member's computer with this
 	// server id (goonsesh_screen.go).
 	LibraryOf string `json:"libraryOf"`
+	// Where the library's database, previews and pictures go (goonsesh_storage.go): a folder the
+	// member chose, a "Goonsesh Server" folder is made in it. Left out: the data folder.
+	Storage string `json:"storage"`
+	// "Share tags with the community", this computer's own choice (asked here, not
+	// on goonsesh.com's connect page). False holds this computer's hashing back from the start
+	// (goonsesh_home.go, the settings' switch of the same name). Left out: on.
+	ShareTags *bool `json:"shareTags"`
 }
 
 var setupRunning sync.Mutex
@@ -538,6 +659,11 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 				logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
 			}
 		}
+		if in.ShareTags != nil && in.Mode != "other" {
+			if err := agent.SetShareTags(*in.ShareTags); err != nil {
+				logger.Warnf("[goonsesh] could not keep 'share tags': %v", err)
+			}
+		}
 		logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))
 		go afterGoonseshSetup(mgr, install)
 		writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -549,6 +675,18 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 	input := manager.SetupInput{
 		ConfigLocation: filepath.Join(dataDir, "config.yml"),
 		DatabaseFile:   filepath.Join(dataDir, goonseshDatabaseName),
+	}
+	// The settings stay in the data folder; what grows with the library goes where the member said.
+	if strings.TrimSpace(in.Storage) != "" && in.Mode != "other" {
+		root, err := goonseshStorageChosen(in.Storage)
+		if err != nil {
+			return input, nil, err
+		}
+		place := goonsesh.StorageLayout(root, goonseshDatabaseName)
+		input.DatabaseFile = place.Database
+		input.GeneratedLocation = place.Generated
+		input.CacheLocation = place.Cache
+		input.BlobsLocation = place.Blobs
 	}
 	usable := func(path string) (string, bool) {
 		path = filepath.Clean(strings.TrimSpace(path))
@@ -577,6 +715,9 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 		install := goonsesh.FindStashInstall()
 		if install == nil {
 			return input, nil, errors.New("The Stash library isn't there any more.")
+		}
+		if install.Kind == goonsesh.KindServer {
+			return serverFolderInput(input, in, install, appSchema)
 		}
 		if install.SchemaVersion > appSchema {
 			return input, nil, errors.New("This Stash is newer than this Goonsesh Server. Update Goonsesh Server, then bring the library over.")
@@ -671,7 +812,8 @@ func takeOverStashFiles(ctx context.Context, mgr *manager.Manager, install *goon
 func afterGoonseshSetup(mgr *manager.Manager, install *goonsesh.StashInstall) {
 	ctx := context.Background()
 	imported := install != nil
-	if imported {
+	// A Goonsesh Server folder is used where it is: its files are this server's own already.
+	if imported && install.Kind != goonsesh.KindServer {
 		takeOverStashFiles(ctx, mgr, install)
 		// Scrapers and plugins that came along are there now.
 		mgr.RefreshScraperCache()
@@ -773,4 +915,78 @@ func goonseshOtherLibraries(agent *goonsesh.Agent) []goonseshScreenSource {
 		}
 	}
 	return out
+}
+
+// goonseshSetupPick opens the system's folder dialog (Finder, Explorer, the Linux file chooser) on
+// this computer and answers the folder chosen, "" when the member cancelled. The window then goes on
+// as if that folder had been chosen in its own list. Only the desktop app has a dialog, and only a
+// page on this computer may open it: elsewhere the window keeps its folder list.
+func goonseshSetupPick(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Title  string `json:"title"`
+		Start  string `json:"start"`
+		Hidden bool   `json:"hidden"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		return
+	}
+	if !goonsesh.CanPickFolder() || !requestIsLoopback(r) {
+		writeGoonseshJSON(w, http.StatusNotImplemented, map[string]string{"error": "No folder dialog here."})
+		return
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" || len(title) > 200 {
+		title = "Choose a folder"
+	}
+	start := strings.TrimSpace(in.Start)
+	if start != "" {
+		if info, err := os.Stat(start); err != nil || !info.IsDir() {
+			start = ""
+		}
+	}
+	path, err := goonsesh.PickFolder(title, start, in.Hidden)
+	if err != nil {
+		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "The folder dialog didn't open: " + err.Error()})
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]string{"path": path})
+}
+
+// serverFolderInput sets up with a Goonsesh Server folder as it is (goonsesh/serverfolder.go): its
+// database, previews and pictures stay where they are and are used there; only the settings are made
+// anew in the data folder. Its library folders are as Stash's are: one not on this computer under
+// its name is asked for. None at all is fine: the member adds folders afterwards.
+func serverFolderInput(input manager.SetupInput, in setupFinishInput, install *goonsesh.StashInstall, appSchema uint) (manager.SetupInput, *goonsesh.StashInstall, error) {
+	if install.SchemaVersion > appSchema {
+		return input, nil, errors.New("This library is from a newer Goonsesh Server. Update Goonsesh Server, then choose it again.")
+	}
+	root := install.ServerFolderRoot()
+	input.DatabaseFile = install.DatabaseFile
+	input.GeneratedLocation = install.GeneratedDir
+	input.CacheLocation = filepath.Join(root, "cache")
+	if !install.BlobsInDatabase {
+		input.BlobsLocation = install.BlobsDir
+	}
+	input.StoreBlobsInDatabase = install.BlobsInDatabase
+	for _, folder := range install.Folders {
+		path := folder.Path
+		if folder.Missing {
+			moved, named := in.Moved[folder.Path]
+			if !named {
+				return input, nil, errors.New("Say where this folder is on this computer: " + folder.Path)
+			}
+			if strings.TrimSpace(moved) == "" {
+				continue // left out
+			}
+			path = filepath.Clean(strings.TrimSpace(moved))
+			if info, err := os.Stat(path); !filepath.IsAbs(path) || err != nil || !info.IsDir() {
+				return input, nil, errors.New("This folder can't be used: " + moved)
+			}
+		}
+		input.Stashes = append(input.Stashes, &config.StashConfigInput{
+			Path: path, ExcludeVideo: folder.ExcludeVideo, ExcludeImage: folder.ExcludeImage,
+		})
+	}
+	return input, install, nil
 }

@@ -92,9 +92,9 @@ type sidecarJSON struct {
 	Extractor  string            `json:"extractor"`
 	WebpageURL string            `json:"webpage_url"`
 	UploadDate string            `json:"upload_date"`
-	Channel    string            `json:"channel"`
-	Uploader   string            `json:"uploader"`
-	Creator    string            `json:"creator"`
+	Channel    json.RawMessage   `json:"channel"`
+	Uploader   json.RawMessage   `json:"uploader"`
+	Creator    json.RawMessage   `json:"creator"`
 	Cast       []json.RawMessage `json:"cast"`
 }
 
@@ -361,7 +361,7 @@ func parseJSON(raw []byte) (sc Sidecar, fileBase, photos string, ok bool) {
 	if sc.Code == "" && !fromYtDlp {
 		sc.Code = nameOf(in.ID)
 	}
-	for _, value := range []string{in.Site, in.Channel, in.Uploader, in.Creator} {
+	for _, value := range []string{in.Site, nameOf(in.Channel), nameOf(in.Uploader), nameOf(in.Creator)} {
 		if sc.Studio == "" {
 			sc.Studio = strings.TrimSpace(value)
 		}

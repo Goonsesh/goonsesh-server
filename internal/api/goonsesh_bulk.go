@@ -116,6 +116,10 @@ func goonseshScenesEdit(repo models.Repository) http.HandlerFunc {
 					continue
 				}
 				seen[id] = true
+				// Each video's albums share its names (goonseshShareWithAlbums).
+				if err := goonseshShareWithAlbums(ctx, repo, id, partial); err != nil {
+					return err
+				}
 				if _, err := repo.Scene.UpdatePartial(ctx, id, partial); err != nil {
 					return err
 				}

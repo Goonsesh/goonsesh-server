@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -34,6 +35,9 @@ const goonseshPrefix = "/goonsesh"
 
 const sessionTokenParam = "t"
 
+// goonseshCerts answers https on Stash's port (Server.Start); nil before startGoonsesh.
+var goonseshCerts *goonsesh.HomeCerts
+
 // startGoonsesh is the one hook in Initialize: start the pairing agent and the tunnel to the relay,
 // and put the goonsesh routes in front of Stash's router.
 func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Handler {
@@ -44,6 +48,10 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	}
 	agent := goonsesh.New(goonsesh.OptionsFromEnv(stateDir, cfg.GetPort(), build.VersionString()))
 	go agent.Run(context.Background())
+	// https at home: names and a certificate once goonsesh gives them (internal/goonsesh/tlscert.go).
+	goonseshCerts = agent.Certs()
+	go goonseshCerts.Run(context.Background())
+	tellWhereSetupIs(agent)
 	go agent.WatchUpdates(context.Background())
 	go agent.RunTunnel(context.Background(), goonsesh.TrackWatching(s.getGoonseshTunnelRoutes(agent)))
 	// Metadata files beside the videos fill them in after each scan (goonsesh_sidecar.go).
@@ -55,6 +63,7 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	startGoonseshScheduler(s.manager)
 	// Footage fingerprints for goonsesh, while the member lets it have them (goonsesh_fingerprints.go).
 	startGoonseshFingerprints(agent, s.manager)
+	startGoonseshPostedPhotos(agent, s.manager)
 	// Photos as this computer's background and in its screen saver (goonsesh_screen.go).
 	startGoonseshScreen(agent, s.manager)
 	// goonsesh itself, fetched from goonsesh.com and served on a port of its own (webapp.go), on the
@@ -71,11 +80,11 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 func (s *Server) goonseshHandler(stash http.Handler, agent *goonsesh.Agent) http.Handler {
 	routes := s.getGoonseshRoutes(agent)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") {
+		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") || goonseshTvStreamPath(r.URL.Path) {
 			routes.ServeHTTP(w, r)
 			return
 		}
-		if goonseshNewSystemRedirect(w, r) {
+		if goonseshNewSystemRedirect(w, r, agent.Paired()) {
 			return
 		}
 		// Stash's own pages: this computer only, never another site's page (goonsesh_stashguard.go).
@@ -96,8 +105,8 @@ func (s *Server) getGoonseshRoutes(agent *goonsesh.Agent) chi.Router {
 	r.Use(goonseshCORSExceptSetup(agent))
 	s.mountGoonseshSetup(r, agent)
 	s.mountGoonseshSessionRoutes(r, agent, true)
-	// A television in the house (goonsesh_tv_device.go): here only, never through the relay.
-	s.mountGoonseshTvDeviceRoutes(r)
+	// GoonseshTV streamed in the house (goonsesh_tv_stream.go): here only, never through the relay.
+	s.mountGoonseshTvStream(r, agent)
 	return r
 }
 
@@ -145,7 +154,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 	r.Get(goonseshPrefix+"/identity", goonseshIdentity(agent))
 	r.Group(func(r chi.Router) {
 		r.Use(goonseshSession(agent))
-		r.Get(goonseshPrefix+"/api/status", goonseshStatus(agent, repo))
+		r.Get(goonseshPrefix+"/api/status", goonseshStatus(agent, repo, own))
 		r.Get(goonseshPrefix+"/api/scenes", goonseshScenes(repo))
 		r.Post(goonseshPrefix+"/api/scenes/edit", goonseshScenesEdit(repo))
 		r.Get(goonseshPrefix+"/api/history/o", goonseshOLogHandler(repo))
@@ -179,6 +188,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		// at home shows is not switched from somewhere else.
 		r.Get(goonseshPrefix+"/api/screen", goonseshScreenGet)
 		if own {
+			r.Post(goonseshPrefix+"/api/window", goonseshShowWindowHere)
 			r.Post(goonseshPrefix+"/api/screen", goonseshScreenPost)
 			r.Post(goonseshPrefix+"/api/screen/next", goonseshScreenNext)
 			r.Post(goonseshPrefix+"/api/screen/saver/settings", goonseshScreenOpenSaverSettings)
@@ -189,6 +199,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		r.Get(goonseshPrefix+"/api/tasks", goonseshTasksHandler)
 		r.Post(goonseshPrefix+"/api/tasks/scan", goonseshScanNow)
 		r.Post(goonseshPrefix+"/api/tasks/clean", goonseshCleanNow)
+		r.Post(goonseshPrefix+"/api/tasks/stop", goonseshHomeStop)
 		r.Post(goonseshPrefix+"/api/settings", goonseshSettingsHandler)
 		mountGoonseshMetadataRoutes(r, repo)
 		r.Get(goonseshPrefix+"/api/folders", goonseshFolders)
@@ -201,9 +212,10 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get(goonseshPrefix+"/api/tv", goonseshTvHandler(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels", goonseshTvSaveChannel(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels/{channelId}/delete", goonseshTvDeleteChannel(repo))
-			r.Get(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceList(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceAdd(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices/{deviceId}/delete", goonseshTvDeviceRemove(agent))
+			// The remote control of the stream on the home network (goonsesh_tv_stream.go).
+			r.Get(goonseshPrefix+"/api/tv/stream", goonseshTvStreamStatus)
+			r.Post(goonseshPrefix+"/api/tv/stream", goonseshTvPickChannel)
+			r.Post(goonseshPrefix+"/api/tv/stream/remote", goonseshTvRemoteCommand)
 		})
 		r.Get(goonseshPrefix+"/api/entity/{entityType}/{entityId}", goonseshEntityHandler(repo))
 		r.Post(goonseshPrefix+"/api/entity/{entityType}/{entityId}/goonsesh", goonseshEntityLink(repo))
@@ -313,16 +325,34 @@ func goonseshTokenMay(claims *goonsesh.SessionClaims, r *http.Request) bool {
 func writeGoonseshJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
+	// Encoded before the status goes out: an answer that cannot be written as JSON (an infinite
+	// number, Stash #1572) is a 500 that says so, never a 200 with an empty body, which the page
+	// can only call "couldn't load".
+	encoded, err := json.Marshal(body)
+	if err != nil {
 		logger.Warnf("[goonsesh] writing response: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		encoded, _ = json.Marshal(map[string]string{"error": "This answer could not be written: " + err.Error()})
+	} else {
+		w.WriteHeader(status)
 	}
+	_, _ = w.Write(append(encoded, '\n'))
+}
+
+// goonseshFinite is a number JSON can carry: Stash stores a frame rate or a length it could not
+// measure as infinity or NaN (a frame count over a time ffmpeg did not report), and Go's encoder
+// refuses both. Unknown is 0, as Stash's own API answers (VideoFile.FrameRateFinite).
+func goonseshFinite(value float64) float64 {
+	if math.IsInf(value, 0) || math.IsNaN(value) {
+		return 0
+	}
+	return value
 }
 
 // goonseshStatus: the server at a glance — for goonsesh.com's "Your computer" page: what the library
 // holds, its folders (by name only), when it last looked for new videos and what it is doing now, and
 // how much of what it generates by itself is there (goonsesh_tasks.go).
-func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerFunc {
+func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var count int
 		var totalDuration, totalSize float64
@@ -336,7 +366,7 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerF
 			if err != nil {
 				return err
 			}
-			count, totalDuration, totalSize = result.Count, result.TotalDuration, result.TotalSize
+			count, totalDuration, totalSize = result.Count, goonseshFinite(result.TotalDuration), goonseshFinite(result.TotalSize)
 			return nil
 		}); err != nil {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -366,8 +396,15 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerF
 			"nextScanAt":       goonseshTime(next),
 			"scanEveryMinutes": int(every / time.Minute),
 			"autoScan":         auto,
-			"job":              job,
-			"generated":        goonseshGeneratedCounts(r.Context(), repo),
+			// GoonseshTV is on here (the app's switch): goonsesh.com shows the way in only then.
+			"tv": goonseshTvOn(),
+			// GoonseshTV streamed on the home network, and where (goonsesh_tv_stream.go): the guide
+			// shows the address to put into a television.
+			"tvStream":        goonseshTvStreamOn(),
+			"tvStreamUrl":     goonseshTvStreamURL(agent),
+			"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
+			"job":             job,
+			"generated":       goonseshGeneratedCounts(r.Context(), repo),
 			// Folders whose missing files wait for the member's word, and what keeps the library from
 			// working at all (goonsesh_tasks.go).
 			"held":     held,
@@ -376,6 +413,20 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository) http.HandlerF
 			"unreadable": goonseshUnreadables.list(),
 			// A newer Goonsesh Server, when goonsesh.com names one (internal/goonsesh/update.go).
 			"update": agent.Update(),
+			// The browser asking runs on this computer, which has the app's window: My Library's
+			// cloud menu opens it from here (POST /goonsesh/api/window).
+			"windowHere": own && goonsesh.CanShowWindow() && requestFromThisComputer(r),
+			// What goonsesh.com's computer overview shows of the window's "Right now" and settings:
+			// recognising videos and photos for goonsesh (and whether this computer holds it back),
+			// and the https certificate (tlscert.go).
+			"recognising": map[string]any{
+				"shareTags": goonseshShareTagsOn(agent),
+				"offered":   agent.FingerprintsOffered(),
+				"paused":    goonseshFingerprints.isPaused(),
+				"videos":    goonseshFingerprints.counts(count),
+				"photos":    goonseshPosted.counts(),
+			},
+			"https": agent.Certs().Status(),
 		})
 	}
 }
@@ -403,9 +454,12 @@ type goonseshScene struct {
 	URLs       []string `json:"urls"`
 	UpdatedAt  string   `json:"updatedAt"` // names the cover's version (a new cover is an update)
 	// With ids, so the page can filter by them.
-	StudioRef *goonseshRef  `json:"studioRef,omitempty"`
-	Cast      []goonseshRef `json:"cast"`
-	Tags      []goonseshRef `json:"tags"`
+	StudioRef *goonseshRef `json:"studioRef,omitempty"`
+	// The studio's parent in Stash (a network over its series): on goonsesh a video of a series
+	// has both as its studios.
+	ParentStudioRef *goonseshRef  `json:"parentStudioRef,omitempty"`
+	Cast            []goonseshRef `json:"cast"`
+	Tags            []goonseshRef `json:"tags"`
 	// The member's own marks (like, save, cum) — what Sesh Mode's and the Gooncave's buttons show.
 	Favorite bool `json:"favorite"`
 	Saved    bool `json:"saved"`
@@ -452,6 +506,17 @@ var goonseshQualityFloor = map[int]models.ResolutionEnum{
 	1080: models.ResolutionEnumStandardHd,
 	1440: models.ResolutionEnumFullHd,
 	2160: models.ResolutionEnumVrHd,
+}
+
+// goonseshQualityCeiling: the maximum qualities (?quality_max=, member feedback 2026-12-08: nothing
+// above 4K in the Gooncave) — "below the bottom of the next one up", the floor's rungs mirrored.
+var goonseshQualityCeiling = map[int]models.ResolutionEnum{
+	360:  models.ResolutionEnumStandard, // < 480
+	480:  models.ResolutionEnumWebHd,    // < 540
+	720:  models.ResolutionEnumFullHd,   // < 1080
+	1080: models.ResolutionEnumQuadHd,   // < 1440
+	1440: models.ResolutionEnumVrHd,     // < 1920
+	2160: models.ResolutionEnumFiveK,    // < 2560
 }
 
 // goonseshIDs reads a repeated id parameter (?performer=3&performer=9, or 3,9): positive ids only.
@@ -505,7 +570,11 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 	if q := strings.TrimSpace(query.Get("q")); q != "" {
 		filter.Q = &q
 	}
-	sceneFilter := &models.SceneFilterType{}
+	// Only scenes with a video. A Stash scene can be metadata alone (member feedback 2026-12-08: kept
+	// for a gallery's sake, and the players stalled on it); My Library has nothing to show of one.
+	sceneFilter := &models.SceneFilterType{
+		FileCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan},
+	}
 	if ids := goonseshIDs(query["performer"]); len(ids) > 0 {
 		sceneFilter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
 	}
@@ -546,6 +615,12 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 			inner = inner.And
 		}
 		inner.IsMissing = &missing
+	}
+	// The ceiling: a level of its own (the floor already has the Resolution field).
+	if rung, _ := strconv.Atoi(query.Get("quality_max")); goonseshQualityCeiling[rung] != "" {
+		inner.And = &models.SceneFilterType{
+			Resolution: &models.ResolutionCriterionInput{Value: goonseshQualityCeiling[rung], Modifier: models.CriterionModifierLessThan},
+		}
 	}
 	return models.SceneQueryOptions{
 		QueryOptions:  models.QueryOptions{FindFilter: filter, Count: true},
@@ -652,7 +727,7 @@ func goonseshScenes(repo models.Repository) http.HandlerFunc {
 			if err != nil {
 				return err
 			}
-			total, totalDuration, totalSize = result.Count, result.TotalDuration, result.TotalSize
+			total, totalDuration, totalSize = result.Count, goonseshFinite(result.TotalDuration), goonseshFinite(result.TotalSize)
 			found, err := result.Resolve(ctx)
 			if err != nil {
 				return err
@@ -699,7 +774,7 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 	}
 	if err := scene.LoadPrimaryFile(ctx, repo.File); err == nil {
 		if f := scene.Files.Primary(); f != nil {
-			item.Duration, item.Width, item.Height = f.Duration, f.Width, f.Height
+			item.Duration, item.Width, item.Height = goonseshFinite(f.Duration), f.Width, f.Height
 			item.Format, item.VideoCodec, item.Size = f.Format, f.VideoCodec, f.Size
 			if item.Title == "" {
 				// No title yet: the file's name, without the ".mp4".
@@ -715,6 +790,10 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 			item.Studio = studio.Name
 			_ = studio.LoadStashIDs(ctx, repo.Studio)
 			item.StudioRef = &goonseshRef{ID: studio.ID, Name: studio.Name, GoonseshID: goonseshIDOf(studio.StashIDs.List())}
+			if parent := goonseshParentStudio(ctx, repo, studio); parent != nil {
+				_ = parent.LoadStashIDs(ctx, repo.Studio)
+				item.ParentStudioRef = &goonseshRef{ID: parent.ID, Name: parent.Name, GoonseshID: goonseshIDOf(parent.StashIDs.List())}
+			}
 		}
 	}
 	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err == nil && len(scene.PerformerIDs.List()) > 0 {
@@ -753,4 +832,20 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 		item.OCount = n
 	}
 	return item
+}
+
+// tellWhereSetupIs: a server without a window (the Linux server package, a NAS, a service) has no
+// screen to show its setup on, so its log says where it is while it is not signed in. A tester on
+// Linux (2026-12-04) needed several tries to find it.
+func tellWhereSetupIs(agent *goonsesh.Agent) {
+	if goonsesh.SetupOnThisComputerOnly() {
+		return
+	}
+	go func() {
+		time.Sleep(3 * time.Second) // the server listens by then
+		if agent.Paired() && !config.GetInstance().IsNewSystem() {
+			return
+		}
+		logger.Infof("Set up Goonsesh Server and sign in with goonsesh: open %s in a browser on this network", agent.SetupURL())
+	}()
 }

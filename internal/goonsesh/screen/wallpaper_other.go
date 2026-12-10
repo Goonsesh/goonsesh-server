@@ -15,6 +15,7 @@ func installSaver(string, int) error           { return ErrUnsupported }
 func removeSaver(string) error                 { return nil }
 func saverChosen(string) (bool, bool)          { return false, false }
 func openSaverSettings() error                 { return ErrUnsupported }
+func saverShowing() bool                       { return false }
 
 func wallpaperPath() string { return "" }
 

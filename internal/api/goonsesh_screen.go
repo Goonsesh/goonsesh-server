@@ -45,9 +45,16 @@ const (
 	goonseshScreenStateFile    = "goonsesh-screen-state.json"
 
 	// How many photos the screen saver's folder keeps, and how often one of them is swapped for
-	// another: an hour of minutes without a repeat, and a fresh set over the day.
-	goonseshSaverPhotos     = 40
-	goonseshSaverSwapEvery  = 3 * time.Minute
+	// another. While the screen saver is on the screen, one new photo comes for every one it shows,
+	// so a run never shows a photo twice (40 swapped every 3 minutes went round again after 8
+	// minutes at 12 seconds a photo, 2026-12-03). The rest of the time a slow swap keeps the folder
+	// fresh for the next run, without reading photos all day for nobody.
+	goonseshSaverPhotos         = 40
+	goonseshSaverSwapEvery      = 3 * time.Minute
+	goonseshSaverStreamMinEvery = 5 * time.Second
+	// Windows keeps a screen saver running after the display turned off: after this long a run
+	// falls back to the slow swap.
+	goonseshSaverStreamFor  = time.Hour
 	goonseshScreenTick      = 15 * time.Second
 	goonseshScreenFillBatch = 4
 
@@ -79,6 +86,9 @@ type goonseshScreenPhotos struct {
 	Orientation string `json:"orientation"`
 	// The short side at least, as the library filter's rungs: "360" … "2160", "1080" (also ""), or "any".
 	Quality string `json:"quality"`
+	// "random" (also ""): single photos at random; "galleries": a gallery at random, its photos in
+	// order (goonsesh_screen_order.go).
+	Order string `json:"order,omitempty"`
 }
 
 func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
@@ -101,6 +111,9 @@ func (s goonseshScreenSettings) normalized() goonseshScreenSettings {
 	case "landscape", "portrait", "any":
 	default:
 		s.Photos.Orientation = "landscape"
+	}
+	if s.Photos.Order != goonseshScreenOrderGalleries {
+		s.Photos.Order = "random"
 	}
 	switch s.Photos.Quality {
 	case "360", "480", "720", "1080", "1440", "2160", "any":
@@ -147,11 +160,15 @@ func (p goonseshScreenPhotos) query() url.Values {
 	}
 	q.Set("orientation", p.Orientation)
 	q.Set("quality", p.Quality)
+	if p.Order == goonseshScreenOrderGalleries {
+		q.Set("order", goonseshScreenOrderGalleries)
+	}
 	return q
 }
 
 // goonseshScreenImageFilter turns that filter into the library's: photos credited themselves, or in
-// an album that is (credits are usually on the album: a set of pictures is credited once).
+// an album that is, itself or through its video (credits are usually on the album or its video: a
+// set of pictures is credited once).
 func goonseshScreenImageFilter(q url.Values) *models.ImageFilterType {
 	base := func() *models.ImageFilterType {
 		f := &models.ImageFilterType{}
@@ -176,19 +193,18 @@ func goonseshScreenImageFilter(q url.Values) *models.ImageFilterType {
 		return base()
 	}
 	own, inAlbum := base(), base()
-	albums := &models.GalleryFilterType{}
 	if len(performers) > 0 {
 		own.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
-		albums.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
 	}
 	if len(studios) > 0 {
 		own.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
-		albums.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
 	}
 	if len(tags) > 0 {
 		own.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
-		albums.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
 	}
+	// The album's names, or its video's (goonseshAlbumNamed).
+	albums := &models.GalleryFilterType{}
+	goonseshAlbumNamed(albums, performers, studios, tags)
 	inAlbum.GalleriesFilter = albums
 	own.Or = inAlbum
 	return own
@@ -246,6 +262,9 @@ func goonseshCountScreenPhotos(ctx context.Context, repo models.Repository, q ur
 // goonseshPickScreenPhoto reads the next photo of this library for a filter, ready for a screen of
 // size. Clips (a video file shown as an image) and unreadable files are skipped.
 func goonseshPickScreenPhoto(ctx context.Context, repo models.Repository, q url.Values, size screen.Size) ([]byte, int, error) {
+	if q.Get("order") == goonseshScreenOrderGalleries {
+		return goonseshPickGalleryPhoto(ctx, repo, q, size)
+	}
 	count, err := goonseshCountScreenPhotos(ctx, repo, q)
 	if err != nil {
 		return nil, 0, err
@@ -458,9 +477,11 @@ type goonseshScreenRunner struct {
 	saverSetUp    string // the settings the saver was installed with ("" not yet)
 	saverErr      string
 	saverSwapAt   time.Time
-	saverAllIn    bool      // fewer photos match than the folder holds, and all of them are in it
-	peersUntil    time.Time // the settings were looked at: the other computers are wanted a while
-	scrubbed      bool      // leftovers looked for once since this start (scrubLeftovers)
+	saverAllIn    bool          // fewer photos match than the folder holds, and all of them are in it
+	saverOnSince  time.Time     // the screen saver came on the screen (zero while it is not)
+	saverStream   time.Duration // a photo is swapped this often because it is on the screen (0: slow)
+	peersUntil    time.Time     // the settings were looked at: the other computers are wanted a while
+	scrubbed      bool          // leftovers looked for once since this start (scrubLeftovers)
 }
 
 var goonseshScreen = &goonseshScreenRunner{wake: make(chan struct{}, 1)}
@@ -553,9 +574,15 @@ func (s *goonseshScreenRunner) saveStateLocked() {
 func (s *goonseshScreenRunner) run() {
 	for {
 		s.step(context.Background())
+		s.mu.Lock()
+		wait := goonseshScreenTick
+		if s.saverStream > 0 {
+			wait = min(wait, s.saverStream/2)
+		}
+		s.mu.Unlock()
 		select {
 		case <-s.wake:
-		case <-time.After(goonseshScreenTick):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -563,6 +590,11 @@ func (s *goonseshScreenRunner) run() {
 // allowed: the member has it, and there is a screen.
 func (s *goonseshScreenRunner) allowed() bool {
 	return s.agent != nil && s.agent.ScreenAllowed() && !config.GetInstance().IsNewSystem()
+}
+
+// decided: goonsesh has said yes or no since this start (allowed is false until then).
+func (s *goonseshScreenRunner) decided() bool {
+	return s.agent != nil && s.agent.ScreenDecided()
 }
 
 func (s *goonseshScreenRunner) step(ctx context.Context) {
@@ -591,10 +623,16 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 		s.scrubLeftovers(hasScreen)
 	}
 
-	// The screen saver.
-	if allowed && hasScreen && support.Saver && settings.Saver {
+	// The screen saver. It is taken away only when the member turned it off or goonsesh said no.
+	// While goonsesh has not answered since this start, or the desktop app has not handed in the
+	// screens yet, it stays as it is: taking it away at every start and filling its folder again
+	// from nothing left it without photos whenever the library's computer was off (2026-12-03).
+	switch {
+	case !settings.Saver:
+		s.removeSaver()
+	case allowed && hasScreen && support.Saver:
 		s.keepSaver(ctx, settings, size)
-	} else {
+	case s.decided() && !allowed:
 		s.removeSaver()
 	}
 	s.tellMenu()
@@ -602,13 +640,17 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 
 // nextPhoto is the next photo for the settings, from this library or the chosen computer's.
 func (s *goonseshScreenRunner) nextPhoto(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, error) {
-	data, _, err := s.nextPhotoWithID(ctx, settings, size)
+	data, _, err := s.nextPhotoWithID(ctx, settings, size, "wallpaper")
 	return data, err
 }
 
 // nextPhotoWithID is nextPhoto with the photo's id in its library ("" where it is not known).
-func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, string, error) {
+// seq names who asks ("wallpaper", "saver"): in galleries order each keeps its own place.
+func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size, seq string) ([]byte, string, error) {
 	q := settings.Photos.query()
+	if q.Get("order") == goonseshScreenOrderGalleries {
+		q.Set("seq", seq)
+	}
 	if settings.Source == "" {
 		data, id, err := goonseshPickScreenPhoto(ctx, s.mgr.Repository, q, size)
 		return data, strconv.Itoa(id), err
@@ -777,14 +819,21 @@ func (s *goonseshScreenRunner) scrubLeftovers(hasScreen bool) {
 
 // keepSaver installs the screen saver, writes its settings and keeps its folder full and fresh.
 func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshScreenSettings, size screen.Size) {
-	setup := fmt.Sprintf("%d/%d", settings.SaverEverySeconds, settings.SaverIdleMinutes)
+	inOrder := settings.Photos.Order == goonseshScreenOrderGalleries
+	order := "shuffle"
+	if inOrder {
+		order = "sequence"
+	}
+	setup := fmt.Sprintf("%d/%d/%s", settings.SaverEverySeconds, settings.SaverIdleMinutes, order)
 	s.mu.Lock()
 	setUp := s.saverSetUp
 	s.mu.Unlock()
 	if setUp != setup {
 		err := screen.InstallSaver(s.saverDir, settings.SaverIdleMinutes)
 		if err == nil {
-			raw, _ := json.Marshal(map[string]int{"everySeconds": settings.SaverEverySeconds, "version": 1})
+			// order "sequence": the saver shows its photos by name, oldest first (galleries in order;
+			// the names start with the time they came). Savers from before read no such word.
+			raw, _ := json.Marshal(map[string]any{"everySeconds": settings.SaverEverySeconds, "version": 1, "order": order})
 			err = screen.WriteFileAtomic(filepath.Join(screen.SaverDir(s.saverDir), "settings.json"), raw)
 		}
 		s.mu.Lock()
@@ -802,26 +851,52 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 
 	dir := screen.SaverPhotosDir(s.saverDir)
 	photos := goonseshSaverPhotoNames(dir)
-	s.mu.Lock()
-	swapDue := time.Since(s.saverSwapAt) >= goonseshSaverSwapEvery
-	allIn := s.saverAllIn
-	s.mu.Unlock()
-	add := 0
-	switch {
-	case len(photos) < goonseshSaverPhotos && !allIn:
-		add = min(goonseshSaverPhotos-len(photos), goonseshScreenFillBatch)
-	case swapDue:
-		add = 1
-		s.mu.Lock()
-		s.saverSwapAt = time.Now()
-		s.mu.Unlock()
+	showing := screen.SaverShowing()
+	if chosen, ok := screen.SaverChosen(s.saverDir); showing && ok && !chosen {
+		showing = false // another screen saver is on the screen (Windows says which)
 	}
+	now := time.Now()
+	s.mu.Lock()
+	switch {
+	case !showing:
+		s.saverOnSince = time.Time{}
+	case s.saverOnSince.IsZero():
+		s.saverOnSince = now
+	}
+	stream := goonseshSaverStreamEvery(s.saverOnSince, now, settings.SaverEverySeconds, s.saverAllIn)
+	if (stream > 0) != (s.saverStream > 0) {
+		if stream > 0 {
+			logger.Infof("[goonsesh] screen: the screen saver is on the screen, a new photo every %s", stream)
+		} else {
+			logger.Infof("[goonsesh] screen: the screen saver is off the screen, photos change slowly again")
+		}
+	}
+	s.saverStream = stream
+	interval := goonseshSaverSwapEvery
+	if stream > 0 {
+		interval = stream
+	}
+	add, swapAt := goonseshSaverDue(len(photos), s.saverAllIn, s.saverSwapAt, now, interval)
+	s.saverSwapAt = swapAt
+	s.mu.Unlock()
 	have := map[string]bool{}
 	for _, name := range photos {
 		have[goonseshSaverPhotoID(name)] = true
 	}
 	for i := 0; i < add; i++ {
-		data, id, err := s.nextPhotoWithID(ctx, settings, size)
+		// A photo already in the folder is drawn again a couple of times before the folder counts
+		// as holding every match: after a restart the shuffle starts afresh while the folder still
+		// holds the last run's photos, and one such draw must not end the stream. Galleries in order
+		// take the next photo as it comes: a draw again would skip one.
+		var data []byte
+		var id string
+		var err error
+		for try := 0; try < 3; try++ {
+			data, id, err = s.nextPhotoWithID(ctx, settings, size, "saver")
+			if inOrder || err != nil || id == "" || !have[id] {
+				break
+			}
+		}
 		if err != nil {
 			s.mu.Lock()
 			if errors.Is(err, errGoonseshNoPhotos) {
@@ -832,7 +907,7 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 			s.mu.Unlock()
 			return
 		}
-		if id != "" && have[id] {
+		if id != "" && have[id] && !inOrder {
 			// Every matching photo is in the folder already (fewer match than it holds): look again
 			// at the next swap, in case more match by then.
 			s.mu.Lock()
@@ -861,6 +936,35 @@ func (s *goonseshScreenRunner) keepSaver(ctx context.Context, settings goonseshS
 		s.saverErr = ""
 		s.mu.Unlock()
 	}
+}
+
+// goonseshSaverStreamEvery is how often a photo of the screen saver's folder is swapped while the
+// screen saver is on the screen: as often as it shows one (at most every 5 seconds). 0: it is not
+// on the screen, it has been for an hour, or every matching photo is in the folder already.
+func goonseshSaverStreamEvery(onSince, now time.Time, everySeconds int, allIn bool) time.Duration {
+	if onSince.IsZero() || allIn || now.Sub(onSince) >= goonseshSaverStreamFor {
+		return 0
+	}
+	return max(time.Duration(everySeconds)*time.Second, goonseshSaverStreamMinEvery)
+}
+
+// goonseshSaverDue says how many photos the screen saver's folder gets now and where the swap
+// clock then stands. A folder not full yet is filled in batches. A full one gets one photo every
+// interval; a step that came late catches up a few at once, and one far behind (the first step,
+// a run that just began) takes a batch and starts the clock again from now.
+func goonseshSaverDue(have int, allIn bool, swapAt, now time.Time, interval time.Duration) (int, time.Time) {
+	if have < goonseshSaverPhotos && !allIn {
+		return min(goonseshSaverPhotos-have, goonseshScreenFillBatch), swapAt
+	}
+	since := now.Sub(swapAt)
+	if since < interval {
+		return 0, swapAt
+	}
+	n := int(since / interval)
+	if n > goonseshScreenFillBatch {
+		return goonseshScreenFillBatch, now
+	}
+	return n, swapAt.Add(time.Duration(n) * interval)
 }
 
 // goonseshSaverPhotoID is the library's photo id in a folder name (photo-<time>-<id>.jpg).

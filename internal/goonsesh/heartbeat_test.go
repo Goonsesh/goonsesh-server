@@ -51,3 +51,20 @@ func TestApiConnectionsAreNotKeptForTheNextHeartbeat(t *testing.T) {
 		t.Errorf("idle connections kept for %v, heartbeats every %v", transport.IdleConnTimeout, heartbeatInterval)
 	}
 }
+
+// Until a heartbeat answers, "no photos on the screen" is not goonsesh's word: the app must not take
+// the screen saver away at every start.
+func TestScreenIsUndecidedUntilAHeartbeatAnswers(t *testing.T) {
+	a := &Agent{}
+	if a.ScreenDecided() || a.ScreenAllowed() {
+		t.Fatalf("a fresh start: decided %v, allowed %v", a.ScreenDecided(), a.ScreenAllowed())
+	}
+	a.setPeers(nil, false)
+	if !a.ScreenDecided() || a.ScreenAllowed() {
+		t.Fatalf("goonsesh said no: decided %v, allowed %v", a.ScreenDecided(), a.ScreenAllowed())
+	}
+	a.setPeers(nil, true)
+	if !a.ScreenDecided() || !a.ScreenAllowed() {
+		t.Fatalf("goonsesh said yes: decided %v, allowed %v", a.ScreenDecided(), a.ScreenAllowed())
+	}
+}

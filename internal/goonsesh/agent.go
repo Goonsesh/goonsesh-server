@@ -32,6 +32,9 @@ var (
 	defaultAPIBase       = "https://goonsesh.com/api/fn"
 	defaultWebBase       = "https://goonsesh.com"
 	defaultAllowedOrigin = "https://goonsesh.com"
+	// "1": goonsesh on this computer is passed through live from a dev server here instead of kept
+	// (webapp_dev.go). The preview and sim builds set it; GOONSESH_WEB_APP_LIVE=1/0 wins.
+	defaultWebAppLive = ""
 )
 
 // errOffline marks a failure to reach goonsesh at all — as opposed to goonsesh answering with an
@@ -73,6 +76,7 @@ type Options struct {
 	Version        string
 	WebPort        int    // where goonsesh's own web app is served on this computer (webapp.go); 0: not at all
 	WebAppSource   string // where that web app is fetched from: goonsesh.com
+	WebAppLive     bool   // pass it through from a dev server on this computer, keep nothing (testing)
 }
 
 // OptionsFromEnv builds the options from GOONSESH_* variables, with production defaults.
@@ -108,6 +112,10 @@ func OptionsFromEnv(configDir string, port int, version string) Options {
 	if webAppSource == "" {
 		webAppSource = webBase
 	}
+	live := defaultWebAppLive
+	if v := strings.TrimSpace(os.Getenv("GOONSESH_WEB_APP_LIVE")); v != "" {
+		live = v
+	}
 	origins := []string{defaultAllowedOrigin}
 	if v := os.Getenv("GOONSESH_ALLOWED_ORIGINS"); v != "" {
 		origins = nil
@@ -127,6 +135,7 @@ func OptionsFromEnv(configDir string, port int, version string) Options {
 		ServerName:     name,
 		WebPort:        webPort,
 		WebAppSource:   strings.TrimRight(webAppSource, "/"),
+		WebAppLive:     live == "1",
 		Version:        version,
 	}
 }
@@ -153,12 +162,76 @@ func lanCandidates() []lanCandidate {
 
 // addresses is where a browser may reach this server, the likeliest first.
 func (a *Agent) addresses() []string {
-	return addressesFrom(a.opts.PublicURL, a.opts.Port, lanCandidates())
+	return withHTTPSNames(addressesFrom(a.opts.PublicURL, a.opts.Port, lanCandidates()), a.Certs().HostFor)
 }
 
-// publicURL is the likeliest of them for another device, for what can only name one.
+// withHTTPSNames puts this server's https name for each home or tailnet address first (tlscert.go):
+// a browser that reaches one gets HTTP/2 and needs no exception for http. The plain addresses stay,
+// for a network whose router refuses names that point into it.
+// maxNamedAddresses keeps the list within what goonsesh takes (ten).
+const maxNamedAddresses = 4
+
+func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
+	var named []string
+	for _, address := range list {
+		u, err := url.Parse(address)
+		if err != nil || u.Scheme != "http" {
+			continue
+		}
+		ip := u.Hostname()
+		if ip == "localhost" {
+			ip = "127.0.0.1" // 127-0-0-1.<label>: a browser on this machine gets HTTP/2 too
+		}
+		if host := hostFor(ip); host != "" && len(named) < maxNamedAddresses {
+			named = append(named, "https://"+net.JoinHostPort(host, u.Port()))
+		}
+	}
+	return append(named, list...)
+}
+
+// HTTPSAddresses: this computer's names over https for the other devices at home (the settings show
+// them), none while there is no certificate. Not this computer's own 127-0-0-1 name.
+func (a *Agent) HTTPSAddresses() []string {
+	var named []string
+	for _, address := range a.addresses() {
+		if strings.HasPrefix(address, "https://") && !strings.HasPrefix(address, "https://127-0-0-1.") {
+			named = append(named, address)
+		}
+	}
+	return named
+}
+
+// publicURL is the likeliest of them for another device, for what can only name one: a plain
+// address, which a member can type and which works behind a router that refuses names pointing
+// into the home network (HTTPSFor gives the name for it).
 func (a *Agent) publicURL() string {
-	return a.addresses()[0]
+	addresses := a.addresses()
+	for _, address := range addresses {
+		if strings.HasPrefix(address, "http://") {
+			return address
+		}
+	}
+	return addresses[0]
+}
+
+// HTTPSFor is a plain address of this computer (http://192.168.0.2:9977/…) by its name over https
+// (https://192-168-0-2.<label>.goonsesh.net:9977/…), "" while there is no certificate for it.
+func (a *Agent) HTTPSFor(plain string) string {
+	u, err := url.Parse(plain)
+	if err != nil || u.Scheme != "http" {
+		return ""
+	}
+	ip := u.Hostname()
+	if ip == "localhost" {
+		ip = "127.0.0.1"
+	}
+	host := a.Certs().HostFor(ip)
+	if host == "" {
+		return ""
+	}
+	u.Scheme = "https"
+	u.Host = net.JoinHostPort(host, u.Port())
+	return u.String()
 }
 
 // maxAddresses keeps a machine full of adapters from reporting all of them.
@@ -326,7 +399,8 @@ type Agent struct {
 	errKind      string
 
 	tunnel        *tunnelInfo // from the latest heartbeat; nil = no remote access
-	fingerprints  bool        // from the latest heartbeat: hash the videos for goonsesh (fingerprint.go)
+	fingerprints  bool        // from the latest heartbeat: goonsesh's record of "Share tags" (installs that never chose it here)
+	fpRefused     bool        // goonsesh answered "off" to a hash since the latest heartbeat: none until the next
 	fpSampling    string      // …and which frames of them it asks for ("keyframes"; "" before it knew the word)
 	tunnelSession *yamux.Session
 	tunnelUp      bool
@@ -334,7 +408,18 @@ type Agent struct {
 
 	peers         []Peer        // the member's other computers, when this one asked (peers.go)
 	screenAllowed bool          // from the latest heartbeat: photos on this screen are open to the member
+	screenKnown   bool          // a heartbeat answered since this start (or the pairing ended): screenAllowed is goonsesh's word
 	beatWake      chan struct{} // a heartbeat now, not a minute from now (BeatNow)
+
+	certsOnce sync.Once
+	reach     namedReach // whether goonsesh.com reaches this server by name (named_reach.go)
+	certs     *HomeCerts // https at home (tlscert.go)
+}
+
+// Certs is this server's https: its names and certificates (tlscert.go).
+func (a *Agent) Certs() *HomeCerts {
+	a.certsOnce.Do(func() { a.certs = newHomeCerts(a, a.DataDir()) })
+	return a.certs
 }
 
 func New(opts Options) *Agent {
@@ -385,6 +470,13 @@ func (a *Agent) paired() bool {
 	defer a.mu.RUnlock()
 	return a.state != nil
 }
+
+// Paired says whether a goonsesh account has connected this server (cheap: no adapters are read).
+func (a *Agent) Paired() bool { return a.paired() }
+
+// SetupURL is the setup screen at the address another device most likely reaches this server by,
+// for a server without a window to say where its setup is.
+func (a *Agent) SetupURL() string { return a.publicURL() + "/goonsesh/setup" }
 
 // Status for the local pairing page.
 func (a *Agent) Status() Status {
@@ -570,7 +662,11 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 		return err
 	}
 	var result struct {
-		Status       string      `json:"status"`
+		Status string `json:"status"`
+		TLS    *struct {
+			Domain string `json:"domain"`
+			Label  string `json:"label"`
+		} `json:"tls"`
 		Tunnel       *tunnelInfo `json:"tunnel"`
 		Fingerprints bool        `json:"fingerprints"`
 		Sampling     string      `json:"fingerprintSampling"`
@@ -583,6 +679,18 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	}
 	// Whether this computer keeps its own library, and whether it wants the member's others (peers.go).
 	heartbeatLibraryFields(beat)
+	if on, chosen := a.ShareTagsChoice(); chosen {
+		beat["shareTags"] = on
+	}
+	// How its https certificate stands (tlscert.go), for goonsesh's admin overview.
+	if status := a.Certs().Status(); status != nil {
+		// Whether this computer's router answers the names: where it refuses them, the member's
+		// browser reaches this server only by plain address or as goonsesh served from here.
+		if reach := a.NamedReach(); reach != "" {
+			status["names"] = reach
+		}
+		beat["tls"] = status
+	}
 	err = a.call(ctx, "home_server_heartbeat", beat, &result)
 	if errors.Is(err, errOffline) && ctx.Err() == nil {
 		// Once more, at once: the connection kept from a minute ago is often one goonsesh's edge has
@@ -599,27 +707,41 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 			logger.Warnf("[goonsesh] could not delete %s: %v", a.opts.StatePath, err)
 		}
 		a.mu.Lock()
-		a.state, a.fingerprints, a.peers, a.screenAllowed = nil, false, nil, false
+		a.state, a.fingerprints, a.peers, a.screenAllowed, a.screenKnown = nil, false, nil, false, true
 		a.mu.Unlock()
 		a.setTunnel(nil)
 		return nil
 	}
 	a.setTunnel(result.Tunnel)
 	a.setPeers(result.Peers, result.Screen)
+	if result.TLS != nil && validTLSLabel(result.TLS.Label) && validTLSDomain(result.TLS.Domain) {
+		a.Certs().setNames(result.TLS.Domain, result.TLS.Label)
+	} else {
+		a.Certs().setNames("", "")
+	}
 	a.mu.Lock()
 	a.lastBeat, a.lastErr, a.errKind = time.Now(), "", ""
 	a.fingerprints = result.Fingerprints
+	a.fpRefused = false
 	a.fpSampling = result.Sampling
 	a.mu.Unlock()
 	return nil
 }
 
-// SharesFingerprints: goonsesh wants this server's footage fingerprints — paired, the member's switch
-// on (goonsesh.com's computer page), as of the latest heartbeat.
+// SharesFingerprints: this computer hashes its videos and photos for goonsesh — paired, and its
+// "Share tags" switch on. The switch in this app decides, not the account. An install that never
+// chose it (from before 0.2.17) follows goonsesh's record of it, as of the latest heartbeat.
 func (a *Agent) SharesFingerprints() bool {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.state != nil && a.fingerprints
+	paired, record, refused := a.state != nil, a.fingerprints, a.fpRefused
+	a.mu.RUnlock()
+	if !paired || refused {
+		return false
+	}
+	if on, chosen := a.ShareTagsChoice(); chosen {
+		return on
+	}
+	return record
 }
 
 // FingerprintKeyframes: goonsesh asks for the videos' keyframes (its latest heartbeat said so). A
@@ -657,7 +779,7 @@ func (a *Agent) SendFingerprint(ctx context.Context, sceneID int, fileKey string
 	}
 	if result.Status == "off" {
 		a.mu.Lock()
-		a.fingerprints = false
+		a.fingerprints, a.fpRefused = false, true
 		a.mu.Unlock()
 	}
 	return result.Status, nil
@@ -723,7 +845,7 @@ func (a *Agent) SendLinks(ctx context.Context, links []SceneLinks) (string, map[
 	}
 	if result.Status == "off" {
 		a.mu.Lock()
-		a.fingerprints = false
+		a.fingerprints, a.fpRefused = false, true
 		a.mu.Unlock()
 	}
 	return result.Status, result.Results, nil
@@ -754,7 +876,7 @@ func (e *callError) Error() string { return fmt.Sprintf("%s: %s (%s)", e.Name, e
 // arrived, and the same videos were reported again and again (2026-11-30).
 const slowCallTimeout = 3 * time.Minute
 
-var slowCalls = map[string]bool{"home_server_put_links": true}
+var slowCalls = map[string]bool{"home_server_put_links": true, "home_server_posted_photos": true, "home_server_put_photo_matches": true}
 
 func (a *Agent) call(ctx context.Context, name string, data any, out any) error {
 	return a.callAs(ctx, "", name, data, out)
