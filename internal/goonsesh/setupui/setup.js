@@ -453,19 +453,34 @@
 
     // One "Right now": a scan or other job first, else recognising (hashing for goonsesh) while it has
     // work left or is paused, else nothing to do (not two blocks for one thing).
-    const hashes = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
-    const hashesDone = !!hashes && hashes.total > 0 && hashes.done >= hashes.total;
-    const hashing = !!hashes && hashes.total > 0 && (!hashesDone || home.fingerprintsPaused);
+    // Videos and photos, one Pause for both (it holds every hash this computer makes for goonsesh).
+    const paused = !!home.fingerprintsPaused;
+    const working = (counts) => !!counts && counts.total > 0 && (counts.done < counts.total || paused);
+    const videos = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
+    const photos = !libraryOf ? home.photoHashes : null;
+    const videosWork = working(videos);
+    const photosWork = working(photos);
+    const hashing = videosWork || photosWork;
     $("home-now").hidden = !!libraryOf;
     $("home-job").parentNode.hidden = !job && !home.stoppedAt && hashing;
     $("home-hashes").hidden = !hashing;
-    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
-    if (hashing) {
-      const count = `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()}`;
-      text("home-hashes-text", home.fingerprintsPaused
-        ? `Recognising your videos is paused. ${count} done.`
-        : `Recognising your videos: ${count}. Runs quietly, a large library can take days.`);
-      bar("home-hashes-bar", hashes.done / hashes.total);
+    $("home-hashes-pause").textContent = paused ? "Resume" : "Pause";
+    const count = (counts) => `${counts.done.toLocaleString()} of ${counts.total.toLocaleString()}`;
+    $("home-hashes-text").hidden = !videosWork;
+    $("home-hashes-bar-wrap").hidden = !videosWork;
+    if (videosWork) {
+      text("home-hashes-text", paused
+        ? `Recognising your videos is paused. ${count(videos)} done.`
+        : `Recognising your videos: ${count(videos)}. Runs quietly, a large library can take days.`);
+      bar("home-hashes-bar", videos.done / videos.total);
+    }
+    $("home-photos-text").hidden = !photosWork;
+    $("home-photos-bar-wrap").hidden = !photosWork;
+    if (photosWork) {
+      text("home-photos-text", paused
+        ? `Recognising your photos is paused. ${count(photos)} done.`
+        : `Recognising your photos: ${count(photos)}.`);
+      bar("home-photos-bar", photos.done / photos.total);
     }
     show("home");
   }

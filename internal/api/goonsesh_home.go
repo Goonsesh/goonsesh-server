@@ -56,6 +56,8 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"fingerprintsWanted": agent.SharesFingerprints(),
 		"fingerprintsPaused": goonseshFingerprints.isPaused(),
 		"fingerprints":       goonseshFingerprints.counts(scenes),
+		// The same for the photos (goonsesh_posted_photos.go): hashed here, compared here.
+		"photoHashes": goonseshPosted.counts(),
 		// "Share tags with the community", switched in this app (sharetags.go): the member's choice,
 		// else what goonsesh holds; and whether it is open to the member at all.
 		"shareTags":        goonseshShareTagsOn(agent),
