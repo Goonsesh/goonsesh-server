@@ -6,12 +6,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,4 +157,29 @@ func caRoots(t *testing.T, client *http.Client) *x509.CertPool {
 		t.Fatal("no root")
 	}
 	return pool
+}
+
+func TestStatusForTheHeartbeat(t *testing.T) {
+	dataDir := t.TempDir()
+	agent := &Agent{opts: Options{StatePath: filepath.Join(dataDir, "state.json")}}
+	certs := agent.Certs()
+	if certs.Status() != nil {
+		t.Fatal("a status before goonsesh gave names")
+	}
+	certs.setNames("goonsesh.net", "abcdefghijklmnop")
+	if got := certs.Status(); got["state"] != "pending" || got["error"] != nil {
+		t.Fatalf("before the first order: %v", got)
+	}
+	certs.noteOrder(errors.New("dns answer: home_server_acme: not-enabled (PERMISSION_DENIED)\nmore"))
+	got := certs.Status()
+	if got["state"] != "failing" || got["error"] != "dns answer: home_server_acme: not-enabled (PERMISSION_DENIED)" || got["failedAt"] == nil {
+		t.Fatalf("after a failed order: %v", got)
+	}
+	certs.noteOrder(nil)
+	if got := certs.Status(); got["state"] != "pending" || got["error"] != nil {
+		t.Fatalf("after one that worked, still without a certificate here: %v", got)
+	}
+	if long := shortFailure(errors.New(strings.Repeat("x", 400))); len(long) != 160 {
+		t.Errorf("error not cut: %d", len(long))
+	}
 }

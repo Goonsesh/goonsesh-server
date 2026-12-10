@@ -68,6 +68,10 @@ type HomeCerts struct {
 
 	wake chan struct{}
 
+	// The last order that failed, for goonsesh's admin overview (Status): cleared by one that worked.
+	failure  string
+	failedAt time.Time
+
 	// The DNS-01 answer and the wait for it: goonsesh and a public resolver; a test CA in tests.
 	answer     func(ctx context.Context, action string, values []string) error
 	awaitTXT   func(ctx context.Context, name string, values []string)
@@ -191,7 +195,9 @@ func (c *HomeCerts) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		wait := 12 * time.Hour
 		if c.needsCert() {
-			if err := c.order(ctx); err != nil {
+			err := c.order(ctx)
+			c.noteOrder(err)
+			if err != nil {
 				logger.Warnf("[goonsesh] https certificate: %v", err)
 				wait = certRetryAfterFailure
 			} else {
@@ -205,6 +211,51 @@ func (c *HomeCerts) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+func (c *HomeCerts) noteOrder(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.failure, c.failedAt = "", time.Time{}
+		return
+	}
+	c.failure, c.failedAt = shortFailure(err), time.Now()
+}
+
+// What goonsesh's overview shows of an error: its first line, short, never a key or a token (the
+// errors here carry names and CA answers, which are not secret).
+func shortFailure(err error) string {
+	text := strings.TrimSpace(strings.SplitN(err.Error(), "\n", 2)[0])
+	if len(text) > 160 {
+		text = text[:160]
+	}
+	return text
+}
+
+// Status is the certificate's state for the heartbeat, nil while goonsesh has not given this server
+// names (not enabled for its member): "ok" with a certificate that covers them, "failing" when the
+// last order failed and none does, "pending" before the first order ended. A certificate that still
+// covers the names stays "ok" while a renewal fails, with the failure beside it.
+func (c *HomeCerts) Status() map[string]any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.domain == "" {
+		return nil
+	}
+	status := map[string]any{"state": "pending"}
+	if c.covers(c.cert) {
+		status["state"] = "ok"
+		status["notBefore"] = c.cert.Leaf.NotBefore.UnixMilli()
+		status["notAfter"] = c.cert.Leaf.NotAfter.UnixMilli()
+	} else if c.failure != "" {
+		status["state"] = "failing"
+	}
+	if c.failure != "" {
+		status["error"] = c.failure
+		status["failedAt"] = c.failedAt.UnixMilli()
+	}
+	return status
 }
 
 func (c *HomeCerts) needsCert() bool {

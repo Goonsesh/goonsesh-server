@@ -641,6 +641,10 @@ func (a *Agent) heartbeat(ctx context.Context) error {
 	if on, chosen := a.ShareTagsChoice(); chosen {
 		beat["shareTags"] = on
 	}
+	// How its https certificate stands (tlscert.go), for goonsesh's admin overview.
+	if status := a.Certs().Status(); status != nil {
+		beat["tls"] = status
+	}
 	err = a.call(ctx, "home_server_heartbeat", beat, &result)
 	if errors.Is(err, errOffline) && ctx.Err() == nil {
 		// Once more, at once: the connection kept from a minute ago is often one goonsesh's edge has
