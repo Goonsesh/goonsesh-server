@@ -67,8 +67,9 @@ type goonseshGallery struct {
 	OwnTitle     string             `json:"ownTitle,omitempty"` // its own title; Title may be its video's
 	StudioRef    *goonseshRef       `json:"studioRef,omitempty"`
 	Tags         []goonseshRef      `json:"tags,omitempty"`
-	URLs         []string           `json:"urls,omitempty"`
-	Videos       []goonseshAlbumVid `json:"videos,omitempty"` // the scenes it belongs to
+	URLs         []string           `json:"urls,omitempty"`      // its own source links, then its videos'
+	VideoURLs    []string           `json:"videoUrls,omitempty"` // of URLs, the ones from its videos
+	Videos       []goonseshAlbumVid `json:"videos,omitempty"`    // the scenes it belongs to
 	Code         string             `json:"code,omitempty"`
 	Photographer string             `json:"photographer,omitempty"`
 	Rating       int                `json:"rating,omitempty"`
@@ -284,7 +285,9 @@ var goonseshAlbumSorts = map[string]struct {
 // goonseshAlbums is the overview of the member's photo albums (Stash's galleries with at least one
 // picture), a page at a time: /goonsesh/api/galleries?page=1&per_page=24&sort=added&q=beach — with
 // the scenes' filter (performer, studio and tag: any of a kind, all kinds together; a minimum
-// rating and quality), and ?match= for a picker's free text (goonsesh_match.go).
+// rating and quality), ?found=1 for "Found on goonsesh" (only the albums with a picture a public
+// post shows; the answer then says "found": true, which tells goonsesh this computer knows it), and
+// ?match= for a picker's free text (goonsesh_match.go).
 func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
@@ -314,6 +317,7 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 			find.Q = &q
 		}
 		filter := goonseshAlbumFilter(query)
+		found := query.Get("found") == "1"
 		out := []goonseshAlbum{}
 		total := 0
 		err := txn.WithReadTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
@@ -328,7 +332,14 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 					}
 				}
 			}
-			galleries, count, err := repo.Gallery.Query(ctx, filter, find)
+			var galleries []*models.Gallery
+			var count int
+			var err error
+			if found {
+				galleries, count, err = goonseshFoundAlbums(ctx, repo, filter, find)
+			} else {
+				galleries, count, err = repo.Gallery.Query(ctx, filter, find)
+			}
 			if err != nil {
 				return err
 			}
@@ -358,8 +369,64 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeGoonseshJSON(w, http.StatusOK, map[string]any{"galleries": out, "total": total, "page": page, "perPage": perPage})
+		body := map[string]any{"galleries": out, "total": total, "page": page, "perPage": perPage}
+		if found {
+			body["found"] = true
+		}
+		writeGoonseshJSON(w, http.StatusOK, body)
 	}
+}
+
+// goonseshFoundAlbums is one page of the albums overview with "Found on goonsesh": the albums with
+// a picture a public post on goonsesh shows (goonsesh_posted_photos.go), with the overview's filter
+// and sort. Those albums are looked up once from the found pictures; the filtered albums are then
+// read in their order (only the id range the found ones span) and paged here, as the gallery's
+// posted pictures are (goonseshGalleryImagesByPosted).
+func goonseshFoundAlbums(ctx context.Context, repo models.Repository, filter *models.GalleryFilterType, find *models.FindFilterType) ([]*models.Gallery, int, error) {
+	wanted := map[int]bool{}
+	low, high := 0, 0
+	for _, imageID := range goonseshPosted.foundImageIDs() {
+		galleryIDs, err := repo.Image.GetGalleryIDs(ctx, imageID)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, id := range galleryIDs {
+			wanted[id] = true
+			if low == 0 || id < low {
+				low = id
+			}
+			if id > high {
+				high = id
+			}
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, 0, nil
+	}
+	narrowed := *filter
+	narrowed.ID = &models.IntCriterionInput{Value: low, Value2: &high, Modifier: models.CriterionModifierBetween}
+	first, all := 1, -1
+	every := *find
+	every.Page, every.PerPage = &first, &all
+	galleries, _, err := repo.Gallery.Query(ctx, &narrowed, &every)
+	if err != nil {
+		return nil, 0, err
+	}
+	var kept []*models.Gallery
+	for _, g := range galleries {
+		if g != nil && wanted[g.ID] {
+			kept = append(kept, g)
+		}
+	}
+	page, perPage := 1, len(kept)
+	if find.Page != nil {
+		page = *find.Page
+	}
+	if find.PerPage != nil {
+		perPage = *find.PerPage
+	}
+	start := min((page-1)*perPage, len(kept))
+	return kept[start:min(start+perPage, len(kept))], len(kept), nil
 }
 
 func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {

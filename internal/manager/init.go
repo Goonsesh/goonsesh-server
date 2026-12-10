@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/remeh/sizedwaitgroup"
-	"github.com/stashapp/stash/internal/desktop"
 	"github.com/stashapp/stash/internal/dlna"
 	"github.com/stashapp/stash/internal/log"
 	"github.com/stashapp/stash/internal/manager/config"
@@ -137,48 +135,11 @@ func Initialize(cfg *config.Config, l *log.Logger) (*Manager, error) {
 	return mgr, nil
 }
 
-func formatDuration(t time.Duration) string {
-	switch {
-	case t >= time.Minute: // 1m23s or 2h45m12s
-		t = t.Round(time.Second)
-	case t >= time.Second: // 45.36s
-		t = t.Round(10 * time.Millisecond)
-	default: // 51ms
-		t = t.Round(time.Millisecond)
-	}
-
-	return t.String()
-}
-
-func initJobManager(cfg *config.Config) *job.Manager {
-	ret := job.NewManager()
-
-	// desktop notifications
-	ctx := context.Background()
-	c := ret.Subscribe(context.Background())
-	go func() {
-		for {
-			select {
-			case j := <-c.RemovedJob:
-				if cfg.GetNotificationsEnabled() {
-					cleanDesc := strings.TrimRight(j.Description, ".")
-
-					if j.StartTime == nil {
-						// Task was never started
-						return
-					}
-
-					timeElapsed := j.EndTime.Sub(*j.StartTime)
-					msg := fmt.Sprintf("Task \"%s\" finished in %s.", cleanDesc, formatDuration(timeElapsed))
-					desktop.SendNotification("Task Finished", msg)
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	return ret
+// initJobManager: no "Task Finished" notification on the desktop. Goonsesh Server runs its jobs (scans,
+// cleaning, covers) on its own; a member sees no task list to go with them, and macOS showed them as
+// coming from Script Editor (desktop_platform_darwin.go).
+func initJobManager(_ *config.Config) *job.Manager {
+	return job.NewManager()
 }
 
 // postInit initialises the paths, caches and database after the initial

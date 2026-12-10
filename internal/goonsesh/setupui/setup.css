@@ -473,3 +473,6 @@ h2 {
 }
 .filter__rung:hover { color: var(--text); }
 .filter__rung.is-on { background: var(--accent); color: #fff; }
+
+.set-https-list { margin: 6px 0 0; padding: 0; list-style: none; font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; user-select: text; }
+#set-https-more summary { cursor: pointer; margin-top: 4px; }

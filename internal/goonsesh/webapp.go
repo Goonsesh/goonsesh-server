@@ -103,9 +103,18 @@ func (w *WebApp) Run(ctx context.Context) {
 func (w *WebApp) Listen(host string, port int) {
 	address := net.JoinHostPort(host, fmt.Sprint(port))
 	server := &http.Server{Addr: address, Handler: w, ReadHeaderTimeout: 15 * time.Second}
-	logger.Infof("[goonsesh] goonsesh on this computer: http://localhost:%d", port)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
 		logger.Warnf("[goonsesh] web app could not listen on %s: %v", address, err)
+		return
+	}
+	// https on the same port: by this server's name with HTTP/2 (tlscert.go), by bare address for a
+	// browser that tries https first (tlsmux.go).
+	listener = w.agent.Certs().Listen(listener)
+	ServeHTTP2(server)
+	logger.Infof("[goonsesh] goonsesh on this computer: http://localhost:%d", port)
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		logger.Warnf("[goonsesh] web app stopped on %s: %v", address, err)
 	}
 }
 
@@ -230,6 +239,10 @@ func (w *WebApp) pruneBuilds(current string) {
 
 // ServeHTTP hands out the build: its files as they are, and app.html for every route of the app.
 func (w *WebApp) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if r.TLS != nil && !w.agent.Certs().OwnsName(r.TLS.ServerName) {
+		serveHTTPSExplanation(rw, r, w.agent.WebBase())
+		return
+	}
 	if w.live != nil {
 		rw.Header().Set("X-Content-Type-Options", "nosniff")
 		w.serveLive(rw, r, path.Clean("/"+r.URL.Path))

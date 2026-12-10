@@ -74,8 +74,12 @@ type goonseshPostedPhotos struct {
 	state   goonseshPostedState
 	failed  map[int]time.Time // file id → when it could not be hashed
 	running bool
-	agent   *goonsesh.Agent
-	mgr     *manager.Manager
+	// How far the photos' hashes are, for this app's window: counted once a round (a count over
+	// every picture), the round's own hashes added as they are made. Nil while goonsesh sends no
+	// list (the feature is off for the member, or it cannot be reached).
+	progress *goonseshDone
+	agent    *goonsesh.Agent
+	mgr      *manager.Manager
 }
 
 var goonseshPosted = &goonseshPostedPhotos{failed: map[int]time.Time{}}
@@ -109,6 +113,19 @@ func (p *goonseshPostedPhotos) of(imageID int) *goonseshPostedRef {
 	return &goonseshPostedRef{PostID: found.PostID, Index: found.Index}
 }
 
+// foundImageIDs are the pictures a public post on goonsesh shows, for the albums' "Found on goonsesh".
+func (p *goonseshPostedPhotos) foundImageIDs() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]int, 0, len(p.state.Found))
+	for key := range p.state.Found {
+		if id, err := strconv.Atoi(key); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // isPosted says, for the gallery filter, whether a picture is posted.
 func (p *goonseshPostedPhotos) isPosted(imageID int) bool {
 	p.mu.Lock()
@@ -139,8 +156,12 @@ func (p *goonseshPostedPhotos) kick() {
 	// The list first: without it (offline, or a goonsesh that has no list yet) nothing is hashed.
 	if err := p.refresh(ctx); err != nil {
 		logger.Warnf("[goonsesh] posted photos: %v", err)
+		p.mu.Lock()
+		p.progress = nil
+		p.mu.Unlock()
 		return
 	}
+	p.countHashed(ctx)
 	p.hashMissing(ctx)
 	if err := p.match(ctx); err != nil {
 		logger.Warnf("[goonsesh] posted photos: %v", err)
@@ -212,6 +233,41 @@ func goonseshImagePhashes(ctx context.Context, repo models.Repository) (map[int]
 }
 
 // hashMissing gives the pictures that have no hash yet theirs, a batch a round.
+// countHashed counts the pictures and those with a hash (progress).
+func (p *goonseshPostedPhotos) countHashed(ctx context.Context) {
+	db := manager.GetInstance().Database
+	var total, done int64
+	err := txn.WithReadTxn(ctx, p.mgr.Repository.TxnManager, func(ctx context.Context) error {
+		_, rows, err := db.QuerySQL(ctx, "SELECT COUNT(*), COUNT(files_fingerprints.file_id) FROM images_files "+
+			"LEFT JOIN files_fingerprints ON files_fingerprints.file_id = images_files.file_id AND files_fingerprints.type = 'phash' "+
+			"WHERE images_files.`primary` = 1", nil)
+		if err != nil || len(rows) == 0 || len(rows[0]) < 2 {
+			return err
+		}
+		total, _ = rows[0][0].(int64)
+		done, _ = rows[0][1].(int64)
+		return nil
+	})
+	if err != nil {
+		logger.Debugf("[goonsesh] posted photos: count: %v", err)
+		return
+	}
+	p.mu.Lock()
+	p.progress = &goonseshDone{Done: int(min(done, total)), Total: int(total)}
+	p.mu.Unlock()
+}
+
+// counts is how far the photos' hashes are; nil while they are not wanted here.
+func (p *goonseshPostedPhotos) counts() *goonseshDone {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.progress == nil || p.agent == nil || !p.agent.SharesFingerprints() {
+		return nil
+	}
+	copied := *p.progress
+	return &copied
+}
+
 func (p *goonseshPostedPhotos) hashMissing(ctx context.Context) {
 	repo := p.mgr.Repository
 	db := manager.GetInstance().Database
@@ -244,7 +300,15 @@ func (p *goonseshPostedPhotos) hashMissing(ctx context.Context) {
 			continue
 		}
 		done++
-		if err := goonseshHashImageFile(ctx, repo, fileID); err != nil {
+		err := goonseshHashImageFile(ctx, repo, fileID)
+		if err == nil {
+			p.mu.Lock()
+			if p.progress != nil {
+				p.progress.Done = min(p.progress.Done+1, p.progress.Total)
+			}
+			p.mu.Unlock()
+		}
+		if err != nil {
 			logger.Debugf("[goonsesh] posted photos: file %d: %v", fileID, err)
 			p.mu.Lock()
 			p.failed[fileID] = time.Now()

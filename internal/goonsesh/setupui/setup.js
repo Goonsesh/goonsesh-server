@@ -361,6 +361,41 @@
     box.hidden = !rows.length;
   }
 
+  // The https certificate (tlscert.go Status): nothing while goonsesh has not given this computer
+  // names. Without one, videos still play over plain http; Chrome then plays fewer screens at once.
+  function httpsLine(https) {
+    if (!https) return null;
+    if (https.state === "ok") return { text: "Secure connection (HTTPS) is on." };
+    if (https.retryAt) {
+      const day = new Date(https.retryAt).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+      return { notice: true, text: `Secure connection (HTTPS) comes later: goonsesh's weekly limit for new certificates is reached. This computer gets one by ${day}. Until then videos play over a plain connection.` };
+    }
+    if (https.state === "failing") return { notice: true, text: "Secure connection (HTTPS) could not be set up yet. Videos play over a plain connection, the server tries again in a few hours." };
+    return { text: "Setting up the secure connection (HTTPS)…" };
+  }
+
+  // Settings: the certificate and this computer's names, the names folded away (long, and only
+  // needed to type one into a device by hand: goonsesh.com/tv finds them by itself).
+  function renderHttpsSetting() {
+    const https = state.https;
+    $("set-https-row").hidden = !https;
+    if (!https) return;
+    const line = httpsLine(https);
+    const until = https.state === "ok" && https.notAfter
+      ? `On, valid until ${new Date(https.notAfter).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}. Renews by itself.`
+      : line.text;
+    text("set-https-note", until);
+    const addresses = state.httpsAddresses || [];
+    $("set-https-more").hidden = !addresses.length;
+    const list = $("set-https-list");
+    list.textContent = "";
+    for (const address of addresses) {
+      const item = document.createElement("li");
+      item.textContent = address;
+      list.appendChild(item);
+    }
+  }
+
   function renderHome() {
     const home = state.home || {};
     const offline = !!state.agentError;
@@ -372,6 +407,11 @@
     const problem = (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
     $("home-problem").hidden = !problem;
     if (problem) text("home-problem", problem);
+
+    const https = httpsLine(home.https);
+    $("home-https").hidden = !https;
+    $("home-https").className = https && https.notice ? "notice" : "text";
+    if (https) text("home-https", https.text);
 
     const update = (checked && checked.update) || state.update;
     $("home-update").hidden = !update;
@@ -413,19 +453,34 @@
 
     // One "Right now": a scan or other job first, else recognising (hashing for goonsesh) while it has
     // work left or is paused, else nothing to do (not two blocks for one thing).
-    const hashes = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
-    const hashesDone = !!hashes && hashes.total > 0 && hashes.done >= hashes.total;
-    const hashing = !!hashes && hashes.total > 0 && (!hashesDone || home.fingerprintsPaused);
+    // Videos and photos, one Pause for both (it holds every hash this computer makes for goonsesh).
+    const paused = !!home.fingerprintsPaused;
+    const working = (counts) => !!counts && counts.total > 0 && (counts.done < counts.total || paused);
+    const videos = home.fingerprintsWanted && !libraryOf ? home.fingerprints : null;
+    const photos = !libraryOf ? home.photoHashes : null;
+    const videosWork = working(videos);
+    const photosWork = working(photos);
+    const hashing = videosWork || photosWork;
     $("home-now").hidden = !!libraryOf;
     $("home-job").parentNode.hidden = !job && !home.stoppedAt && hashing;
     $("home-hashes").hidden = !hashing;
-    $("home-hashes-pause").textContent = home.fingerprintsPaused ? "Resume" : "Pause";
-    if (hashing) {
-      const count = `${hashes.done.toLocaleString()} of ${hashes.total.toLocaleString()}`;
-      text("home-hashes-text", home.fingerprintsPaused
-        ? `Recognising your videos is paused. ${count} done.`
-        : `Recognising your videos: ${count}. Runs quietly, a large library can take days.`);
-      bar("home-hashes-bar", hashes.done / hashes.total);
+    $("home-hashes-pause").textContent = paused ? "Resume" : "Pause";
+    const count = (counts) => `${counts.done.toLocaleString()} of ${counts.total.toLocaleString()}`;
+    $("home-hashes-text").hidden = !videosWork;
+    $("home-hashes-bar-wrap").hidden = !videosWork;
+    if (videosWork) {
+      text("home-hashes-text", paused
+        ? `Recognising your videos is paused. ${count(videos)} done.`
+        : `Recognising your videos: ${count(videos)}. Runs quietly, a large library can take days.`);
+      bar("home-hashes-bar", videos.done / videos.total);
+    }
+    $("home-photos-text").hidden = !photosWork;
+    $("home-photos-bar-wrap").hidden = !photosWork;
+    if (photosWork) {
+      text("home-photos-text", paused
+        ? `Recognising your photos is paused. ${count(photos)} done.`
+        : `Recognising your photos: ${count(photos)}.`);
+      bar("home-photos-bar", photos.done / photos.total);
     }
     show("home");
   }
@@ -444,6 +499,34 @@
     // GoonseshTV is on until switched off; a computer showing another one's library has none.
     $("set-tv").checked = home.tv !== false;
     $("set-tv-row").hidden = !!home.libraryOf;
+    // GoonseshTV on the home network: off until switched on, and only with GoonseshTV on.
+    const tvStreamOffered = !home.libraryOf && home.tv !== false;
+    const tvStreaming = tvStreamOffered && home.tvStream === true && !!home.tvStreamUrl;
+    $("set-tv-stream-row").hidden = !tvStreamOffered;
+    $("set-tv-stream").checked = tvStreamOffered && home.tvStream === true;
+    $("set-tv-stream-slot").hidden = !tvStreaming;
+    if (tvStreaming && $("set-tv-stream-url").value !== home.tvStreamUrl) $("set-tv-stream-url").value = home.tvStreamUrl;
+    // The channel list an IPTV app asks for (goonsesh_tv_stream.go goonseshTvStreamChannelList).
+    const tvPlaylist = tvStreaming ? `${home.tvStreamUrl}/playlist.m3u` : "";
+    if (tvStreaming && $("set-tv-playlist-url").value !== tvPlaylist) $("set-tv-playlist-url").value = tvPlaylist;
+    // The channel a TV new to the stream starts on; each TV switches its own on goonsesh.
+    const tvChannels = Array.isArray(home.tvChannels) ? home.tvChannels : [];
+    $("set-tv-channel-row").hidden = !tvStreaming || tvChannels.length === 0;
+    const channelSelect = $("set-tv-channel");
+    if (document.activeElement !== channelSelect) {
+      const wanted = tvChannels.map((ch) => ch.id + "\n" + ch.name).join("\n\n");
+      if (channelSelect.dataset.channels !== wanted) {
+        channelSelect.textContent = "";
+        for (const ch of tvChannels) {
+          const option = document.createElement("option");
+          option.value = ch.id;
+          option.textContent = ch.name;
+          channelSelect.appendChild(option);
+        }
+        channelSelect.dataset.channels = wanted;
+      }
+      channelSelect.value = home.tvStreamChannel || "all";
+    }
     // A computer that uses another one's library scans and hashes nothing.
     $("set-scan-row").hidden = !!home.libraryOf;
     $("set-hashes-row").hidden = !!home.libraryOf;
@@ -475,6 +558,7 @@
     $("set-disconnect").classList.toggle("pill--danger", confirming === "disconnect");
     $("set-disconnect-note").hidden = confirming !== "disconnect";
 
+    renderHttpsSetting();
     text("set-version", `Goonsesh Server ${shortVersion(state.version)}`);
     const update = (checked && checked.update) || state.update;
     $("set-check").disabled = checking;
@@ -551,7 +635,7 @@
     const home = (state && state.home) || {};
     const libraryOf = home.libraryOf || "";
     $("set-library-of").hidden = !libraryOf;
-    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}. Add a folder to keep a library here too.`);
+    if (libraryOf) text("set-library-of", `This computer uses the library of ${libraryOf}, and GoonseshTV plays there. Add a folder to keep a library here too.`);
 
     const folders = libraryOf ? [] : (libFolders || []);
     const list = $("set-folders");
@@ -1406,6 +1490,22 @@
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
   $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
   $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
+  $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
+  $("set-tv-channel").addEventListener("change", (event) => saveSetting({ tvStreamChannel: event.target.value }));
+  // The stream's address and the playlist for TV apps, each with its Copy.
+  for (const [field, button] of [["set-tv-stream-url", "set-tv-stream-copy"], ["set-tv-playlist-url", "set-tv-playlist-copy"]]) {
+    $(button).addEventListener("click", async () => {
+      const url = $(field).value;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch (_) {
+        $(field).select();
+        document.execCommand("copy");
+      }
+      text(button, "Copied");
+      setTimeout(() => text(button, "Copy"), 2000);
+    });
+  }
   $("set-hashes").addEventListener("change", (event) => saveSetting({ shareTags: event.target.checked }, event.target));
   $("set-hashes-info").addEventListener("click", (event) => {
     const open = $("set-hashes-more").hidden;

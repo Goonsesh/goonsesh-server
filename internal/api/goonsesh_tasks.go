@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -87,9 +88,13 @@ type goonseshTaskBoard struct {
 	// The albums under a video got its names once (goonseshAlbumNamesCatchUp), kept with the switches.
 	albumNamesShared bool
 	// GoonseshTV, the member's switch (goonsesh_tv_release.go): on unless switched off.
-	tv       bool
-	settings string // where the switches are kept
-	pushing  map[int]bool
+	tv bool
+	// GoonseshTV streamed to the devices on the home network (goonsesh_tv_stream.go): off unless
+	// the member switches it on; and the channel it plays ("" is "everything").
+	tvStream        bool
+	tvStreamChannel string
+	settings        string // where the switches are kept
+	pushing         map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -111,10 +116,12 @@ var goonseshBoard = &goonseshTaskBoard{
 const goonseshSettingsFile = "goonsesh-settings.json"
 
 type goonseshSettings struct {
-	AutoScan         *bool `json:"autoScan,omitempty"`
-	AutoCovers       *bool `json:"autoCovers,omitempty"`
-	AlbumNamesShared bool  `json:"albumNamesShared,omitempty"`
-	TV               *bool `json:"tv,omitempty"`
+	AutoScan         *bool  `json:"autoScan,omitempty"`
+	AutoCovers       *bool  `json:"autoCovers,omitempty"`
+	AlbumNamesShared bool   `json:"albumNamesShared,omitempty"`
+	TV               *bool  `json:"tv,omitempty"`
+	TVStream         bool   `json:"tvStream,omitempty"`
+	TVStreamChannel  string `json:"tvStreamChannel,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -136,6 +143,8 @@ func loadGoonseshSettings(dir string) {
 		if saved.TV != nil {
 			b.tv = *saved.TV
 		}
+		b.tvStream = saved.TVStream
+		b.tvStreamChannel = saved.TVStreamChannel
 	}
 }
 
@@ -145,7 +154,7 @@ func (b *goonseshTaskBoard) saveSettings() error {
 		return nil
 	}
 	scan, covers, tv := b.autoScan, b.autoCovers, b.tv
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv})
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv, TVStream: b.tvStream, TVStreamChannel: b.tvStreamChannel})
 	if err != nil {
 		return err
 	}
@@ -178,11 +187,43 @@ func (b *goonseshTaskBoard) tvEnabled() bool {
 	return b.tv
 }
 
-// setTV switches GoonseshTV and keeps the choice. Its channels and televisions stay either way.
+// setTV switches GoonseshTV and keeps the choice. Its channels stay either way.
 func (b *goonseshTaskBoard) setTV(on bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.tv = on
+	return b.saveSettings()
+}
+
+// tvStreamEnabled: GoonseshTV is streamed to the home network (and GoonseshTV is on).
+func (b *goonseshTaskBoard) tvStreamEnabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tv && b.tvStream
+}
+
+// setTVStream switches the stream on the home network and keeps the choice.
+func (b *goonseshTaskBoard) setTVStream(on bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tvStream = on
+	return b.saveSettings()
+}
+
+// tvStreamChannelID is the channel the stream on the home network plays.
+func (b *goonseshTaskBoard) tvStreamChannelID() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.tvStreamChannel == "" {
+		return goonseshTvAllID
+	}
+	return b.tvStreamChannel
+}
+
+func (b *goonseshTaskBoard) setTVStreamChannel(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tvStreamChannel = id
 	return b.saveSettings()
 }
 
@@ -899,23 +940,56 @@ func goonseshScanNow(w http.ResponseWriter, r *http.Request) {
 
 // goonseshSettingsHandler: POST /goonsesh/api/settings {"autoScan": bool} — the automatic scans on
 // or off. Answers the switches as they are now.
+// The few switches goonsesh.com's computer overview offers (the rest stay in the window):
+// automatic scans, holding back the recognising, and "Share tags with the community".
 func goonseshSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoScan *bool `json:"autoScan"`
+		AutoScan           *bool `json:"autoScan"`
+		FingerprintsPaused *bool `json:"fingerprintsPaused"`
+		ShareTags          *bool `json:"shareTags"`
 	}
-	if err := readGoonseshBody(r, &in); err != nil || in.AutoScan == nil {
+	if err := readGoonseshBody(r, &in); err != nil || (in.AutoScan == nil && in.FingerprintsPaused == nil && in.ShareTags == nil) {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
-	if err := goonseshBoard.setAutoScan(*in.AutoScan); err != nil {
+	fail := func(err error) {
 		logger.Warnf("[goonsesh] settings not saved: %v", err)
 		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "couldn't save the setting"})
-		return
+	}
+	if in.AutoScan != nil {
+		if err := goonseshBoard.setAutoScan(*in.AutoScan); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.FingerprintsPaused != nil {
+		if err := goonseshFingerprints.setPaused(*in.FingerprintsPaused); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.ShareTags != nil {
+		agent := goonsesh.Current()
+		if agent == nil {
+			fail(errors.New("not running"))
+			return
+		}
+		if err := agent.SetShareTags(*in.ShareTags); err != nil {
+			fail(err)
+			return
+		}
+		if *in.ShareTags {
+			if err := goonseshFingerprints.setPaused(false); err != nil {
+				fail(err)
+				return
+			}
+		}
 	}
 	b := goonseshBoard
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	writeGoonseshJSON(w, http.StatusOK, map[string]any{"autoScan": b.autoScan, "nextScanAt": goonseshTime(b.nextScan)})
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"autoScan": b.autoScan, "nextScanAt": goonseshTime(b.nextScan),
+		"fingerprintsPaused": goonseshFingerprints.isPaused()})
 }
 
 // goonseshScenePush: POST /goonsesh/api/scene/{id}/push {"upload": {endpoint, headers, metadata}}.

@@ -5,8 +5,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +81,9 @@ func runApp(cfg *config.Config) {
 			// Matches StartupWMClass in the .desktop file, so the window gets the app's icon.
 			ProgramName: "goonsesh-server",
 		},
+		// The stream on the home network ends with the app: on a Mac app.Run never returns, so main's
+		// deferred server.Shutdown does not run (internal/api/goonsesh_tv_stream.go).
+		OnShutdown: api.BeforeQuit,
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: instanceID(),
 			// Opening the app again while it runs brings the window up.

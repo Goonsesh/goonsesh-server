@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -173,8 +174,8 @@ func goonseshLocalOnly(next http.Handler) http.Handler {
 }
 
 // goonseshSetupOnThisComputer is the setup screen's own rule on top of goonseshLocalOnly: the app
-// answers it on its own computer only (see the top of this file). Only the setup — a television in
-// the house (goonsesh_tv_device.go) is another device by design and has its own key.
+// answers it on its own computer only (see the top of this file). Only the setup: GoonseshTV's stream
+// in the house (goonsesh_tv_stream.go) is for the other devices there by design.
 func goonseshSetupOnThisComputer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, err := getRequestIPFromCtx(r.Context())
@@ -202,6 +203,11 @@ func localHostHeader(hostport string) bool {
 		return isLocalIP(ip)
 	}
 	if !strings.Contains(host, ".") {
+		return true
+	}
+	// One of this computer's own names over https (192-168-0-2.<label>.goonsesh.net, tlscert.go):
+	// it points into the home network and the certificate is this computer's.
+	if goonseshCerts != nil && goonseshCerts.OwnsName(host) {
 		return true
 	}
 	for _, suffix := range []string{".local", ".lan", ".home.arpa", ".internal"} {
@@ -287,6 +293,9 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			// Where the app lives once its window is closed.
 			"trayPlace": trayPlace(),
 			"update":    agent.Update(),
+			// The https certificate and this computer's names (settings, "Secure connection").
+			"https":          agent.Certs().Status(),
+			"httpsAddresses": agent.HTTPSAddresses(),
 			// This screen is on the server's own computer: the server opens the browser for signing in.
 			"onThisComputer": requestIsLoopback(r),
 			"job":            currentSetupJob(mgr),
@@ -516,10 +525,11 @@ func goonseshSetupOpen(agent *goonsesh.Agent) http.HandlerFunc {
 	}
 }
 
-// onThisComputer moves a goonsesh.com address for signing in or the library to the web app this
-// server hands out itself, at the address the setup screen was opened by: localhost on this computer,
-// its home network address from another device. goonsesh.com when the web app is off or that host is
-// not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
+// onThisComputer picks where Sign in, My Library and Update open: goonsesh.com for signing in, and for
+// the rest where goonsesh.com reaches this computer by name (NamedReach), with the address of the web
+// app this server hands out itself attached for the page's fallback; else that web app, at the address
+// the setup screen was opened by (localhost here, the home network address from another device).
+// goonsesh.com as it is when the web app is off or that host is not one of this computer's. Account pages (reset, sign up) stay on goonsesh.com, where their mails
 // lead.
 func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, host string) string {
 	if url == "" || target != "signin" && target != "library" && target != "update" && target != "screen" || !strings.HasPrefix(url, agent.WebBase()) {
@@ -532,7 +542,31 @@ func onThisComputer(agent *goonsesh.Agent, url, target string, loopback bool, ho
 	if local == "" {
 		return url
 	}
+	// goonsesh.com itself where it reaches this computer by name over https: the member uses goonsesh
+	// at its one address. The page is told where goonsesh as this computer serves it is, for when this
+	// browser refuses to reach the computer after all (a permission said no): then it offers that.
+	// Signing in always: connecting is goonsesh's business alone (its callables, no request to this
+	// computer), and the member is usually signed in on goonsesh.com already, never on this copy.
+	if target == "signin" || agent.NamedReach() == "ok" {
+		return withComputerHere(url, local, agent.Status().ServerID)
+	}
 	return local + strings.TrimPrefix(url, agent.WebBase())
+}
+
+// withComputerHere adds goonsesh as this computer serves it to a goonsesh.com address (computerHere,
+// and the server's id where it has one), for the page's fallback.
+func withComputerHere(address, local, serverID string) string {
+	u, err := neturl.Parse(address)
+	if err != nil {
+		return address
+	}
+	query := u.Query()
+	query.Set("computerHere", local)
+	if serverID != "" {
+		query.Set("computerHereId", serverID)
+	}
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 // requestHostname is the host the browser asked for, without the port.

@@ -157,6 +157,7 @@
       <div class="screen__body">
         <p class="status" id="home-status"></p>
         <p class="notice" id="home-problem" hidden></p>
+        <p class="text" id="home-https" hidden></p>
         <div class="notice notice--row" id="home-update" hidden>
           <span id="home-update-text"></span>
           <button type="button" class="btn btn--primary btn--small" id="home-install">Install</button>
@@ -184,6 +185,8 @@
             <button type="button" class="pill" id="home-hashes-pause">Pause</button>
           </div>
           <div class="bar" id="home-hashes-bar-wrap"><div class="bar__fill" id="home-hashes-bar"></div></div>
+          <p class="text" id="home-photos-text" hidden></p>
+          <div class="bar" id="home-photos-bar-wrap" hidden><div class="bar__fill" id="home-photos-bar"></div></div>
           </div>
         </div>
       </div>
@@ -223,6 +226,22 @@
             <li id="set-scan-row"><span>Scan automatically<small id="set-scan-note"></small></span><input type="checkbox" class="switch" id="set-scan" aria-label="Scan automatically"></li>
             <li id="set-covers-row"><span>Thumbnails from photo sets<small>A video with photos gets one of them as its thumbnail.</small></span><input type="checkbox" class="switch" id="set-covers" aria-label="Thumbnails from photo sets"></li>
             <li id="set-tv-row"><span>GoonseshTV<small>Your videos as TV channels on goonsesh.com.</small></span><input type="checkbox" class="switch" id="set-tv" aria-label="GoonseshTV"></li>
+            <li id="set-tv-stream-row"><span>Stream to your TV<small>Every device on your home network can watch your channels. While one watches, this computer plays them.</small></span><input type="checkbox" class="switch" id="set-tv-stream" aria-label="Stream to your TV"></li>
+            <li class="rows__slot" id="set-tv-stream-slot" hidden>
+              <div class="copy-link">
+                <p class="text dim">Open this address on your TV, in its browser or VLC. Type all of it, with http:// at the start, not https.</p>
+                <div class="copy-link__row">
+                  <input type="text" id="set-tv-stream-url" readonly aria-label="GoonseshTV address" spellcheck="false">
+                  <button type="button" class="btn btn--secondary btn--small" id="set-tv-stream-copy">Copy</button>
+                </div>
+                <p class="text dim">A TV app that asks for a playlist takes this one.</p>
+                <div class="copy-link__row">
+                  <input type="text" id="set-tv-playlist-url" readonly aria-label="Playlist for TV apps" spellcheck="false">
+                  <button type="button" class="btn btn--secondary btn--small" id="set-tv-playlist-copy">Copy</button>
+                </div>
+              </div>
+            </li>
+            <li id="set-tv-channel-row" hidden><span>A new TV starts on<small>Switch each TV in GoonseshTV on goonsesh.</small></span><select id="set-tv-channel" aria-label="Channel a new TV starts on"></select></li>
             <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
             <li class="rows__slot" id="set-storage-slot" hidden></li>
           </ul>
@@ -277,6 +296,9 @@
           <ul class="rows">
             <li id="set-login-row"><span>Start at login<small>Goonsesh Server starts with your computer and waits in the <i id="set-tray"></i>.</small></span><input type="checkbox" class="switch" id="set-login" aria-label="Start at login"></li>
             <li><span>Name<small>As goonsesh shows it</small></span><b id="set-computer"></b></li>
+            <li id="set-https-row" hidden><span>Secure connection (HTTPS)<small id="set-https-note"></small>
+              <details id="set-https-more" hidden><summary>Addresses</summary><ul class="set-https-list" id="set-https-list"></ul></details></span>
+            </li>
             <li><span><span id="set-version"></span><small id="set-update-note"></small></span>
               <button type="button" class="pill" id="set-check">Check</button>
               <button type="button" class="pill pill--primary" id="set-install" hidden>Install</button>

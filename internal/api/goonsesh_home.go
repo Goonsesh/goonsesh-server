@@ -23,7 +23,7 @@ import (
 func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[string]any {
 	board := goonseshBoard
 	board.mu.Lock()
-	last, next, every, auto, covers, tv := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv
+	last, next, every, auto, covers, tv, tvStream := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv, board.tvStream
 	stoppedAt, running := board.stoppedAt, board.running
 	held := append([]goonseshHeldFolder{}, board.held...)
 	board.mu.Unlock()
@@ -35,6 +35,12 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"autoScan":         auto,
 		"autoCovers":       covers,
 		"tv":               tv,
+		// GoonseshTV on the home network: the switch, the address the devices there open, and the
+		// channel it plays, picked here or on goonsesh.com.
+		"tvStream":        tvStream,
+		"tvStreamUrl":     goonseshTvStreamURL(agent),
+		"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
+		"tvChannels":      goonseshTvChannelNames(),
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
@@ -45,9 +51,13 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"unreadable": goonseshUnreadables.list(),
 		// Hashing for goonsesh: what goonsesh asks for (the switch on goonsesh.com's computer page),
 		// whether this computer holds it back, and how far it is.
+		// The https certificate (tlscert.go): nil while goonsesh has not given this computer names.
+		"https":              agent.Certs().Status(),
 		"fingerprintsWanted": agent.SharesFingerprints(),
 		"fingerprintsPaused": goonseshFingerprints.isPaused(),
 		"fingerprints":       goonseshFingerprints.counts(scenes),
+		// The same for the photos (goonsesh_posted_photos.go): hashed here, compared here.
+		"photoHashes": goonseshPosted.counts(),
 		// "Share tags with the community", switched in this app (sharetags.go): the member's choice,
 		// else what goonsesh holds; and whether it is open to the member at all.
 		"shareTags":        goonseshShareTagsOn(agent),
@@ -98,12 +108,14 @@ func goonseshHomeStop(w http.ResponseWriter, r *http.Request) {
 // goonseshHomeSettings: POST /goonsesh/setup/settings — any of the window's switches.
 func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoScan           *bool `json:"autoScan"`
-		FingerprintsPaused *bool `json:"fingerprintsPaused"`
-		ShareTags          *bool `json:"shareTags"`
-		AutoCovers         *bool `json:"autoCovers"`
-		TV                 *bool `json:"tv"`
-		StartAtLogin       *bool `json:"startAtLogin"`
+		AutoScan           *bool   `json:"autoScan"`
+		FingerprintsPaused *bool   `json:"fingerprintsPaused"`
+		ShareTags          *bool   `json:"shareTags"`
+		AutoCovers         *bool   `json:"autoCovers"`
+		TV                 *bool   `json:"tv"`
+		TVStream           *bool   `json:"tvStream"`
+		TVStreamChannel    *string `json:"tvStreamChannel"`
+		StartAtLogin       *bool   `json:"startAtLogin"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
@@ -136,6 +148,22 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+	}
+	if in.TVStream != nil {
+		if err := goonseshBoard.setTVStream(*in.TVStream); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.TVStreamChannel != nil {
+		if err := goonseshTvSetStreamChannel(*in.TVStreamChannel); err != nil {
+			fail(err)
+			return
+		}
+	}
+	// Off (the stream, or GoonseshTV itself): what plays for the house stops now.
+	if !goonseshTvStreamOn() {
+		goonseshTvHouse.stop()
 	}
 	if in.ShareTags != nil {
 		agent := goonsesh.Current()
@@ -269,6 +297,7 @@ func goonseshHomeUseLibraryOf(agent *goonsesh.Agent) http.HandlerFunc {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the library folders."})
 			return
 		}
+		goonseshTvHouse.stop() // GoonseshTV plays from that computer now (goonseshTvOn)
 		source := in.LibraryOf
 		if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
 			logger.Warnf("[goonsesh] library of %s: %v", peer.Name, err)

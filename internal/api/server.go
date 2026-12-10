@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/stashapp/stash/internal/api/loaders"
 	"github.com/stashapp/stash/internal/build"
+	"github.com/stashapp/stash/internal/goonsesh"
 	"github.com/stashapp/stash/internal/manager"
 	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/fsutil"
@@ -337,15 +339,26 @@ func (s *Server) Start() error {
 
 	if s.TLSConfig != nil {
 		return s.ListenAndServeTLS("", "")
-	} else {
-		return s.ListenAndServe()
 	}
+	if goonseshCerts != nil {
+		// http and https on one port: goonsesh.com comes by this server's name, with HTTP/2
+		// (internal/goonsesh/tlscert.go).
+		listener, err := net.Listen("tcp", s.Addr)
+		if err != nil {
+			return err
+		}
+		goonsesh.ServeHTTP2(&s.Server)
+		return s.Serve(goonseshCerts.Listen(listener))
+	}
+	return s.ListenAndServe()
 }
 
 // Shutdown gracefully shuts down the server without interrupting any active connections.
 func (s *Server) Shutdown() {
 	// The member's own background back before the app goes (goonsesh_screen.go).
 	goonseshScreenShutdown()
+	// GoonseshTV's stream on the home network ends with the app (goonsesh_tv_stream.go).
+	goonseshTvShutdown()
 	err := s.Server.Shutdown(context.TODO())
 	if err != nil {
 		logger.Errorf("Error shutting down http server: %v", err)

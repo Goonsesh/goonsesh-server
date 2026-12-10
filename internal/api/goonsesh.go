@@ -35,6 +35,9 @@ const goonseshPrefix = "/goonsesh"
 
 const sessionTokenParam = "t"
 
+// goonseshCerts answers https on Stash's port (Server.Start); nil before startGoonsesh.
+var goonseshCerts *goonsesh.HomeCerts
+
 // startGoonsesh is the one hook in Initialize: start the pairing agent and the tunnel to the relay,
 // and put the goonsesh routes in front of Stash's router.
 func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Handler {
@@ -45,6 +48,9 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	}
 	agent := goonsesh.New(goonsesh.OptionsFromEnv(stateDir, cfg.GetPort(), build.VersionString()))
 	go agent.Run(context.Background())
+	// https at home: names and a certificate once goonsesh gives them (internal/goonsesh/tlscert.go).
+	goonseshCerts = agent.Certs()
+	go goonseshCerts.Run(context.Background())
 	tellWhereSetupIs(agent)
 	go agent.WatchUpdates(context.Background())
 	go agent.RunTunnel(context.Background(), goonsesh.TrackWatching(s.getGoonseshTunnelRoutes(agent)))
@@ -74,7 +80,7 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 func (s *Server) goonseshHandler(stash http.Handler, agent *goonsesh.Agent) http.Handler {
 	routes := s.getGoonseshRoutes(agent)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") {
+		if r.URL.Path == goonseshPrefix || strings.HasPrefix(r.URL.Path, goonseshPrefix+"/") || goonseshTvStreamPath(r.URL.Path) {
 			routes.ServeHTTP(w, r)
 			return
 		}
@@ -99,8 +105,8 @@ func (s *Server) getGoonseshRoutes(agent *goonsesh.Agent) chi.Router {
 	r.Use(goonseshCORSExceptSetup(agent))
 	s.mountGoonseshSetup(r, agent)
 	s.mountGoonseshSessionRoutes(r, agent, true)
-	// A television in the house (goonsesh_tv_device.go): here only, never through the relay.
-	s.mountGoonseshTvDeviceRoutes(r)
+	// GoonseshTV streamed in the house (goonsesh_tv_stream.go): here only, never through the relay.
+	s.mountGoonseshTvStream(r, agent)
 	return r
 }
 
@@ -193,6 +199,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		r.Get(goonseshPrefix+"/api/tasks", goonseshTasksHandler)
 		r.Post(goonseshPrefix+"/api/tasks/scan", goonseshScanNow)
 		r.Post(goonseshPrefix+"/api/tasks/clean", goonseshCleanNow)
+		r.Post(goonseshPrefix+"/api/tasks/stop", goonseshHomeStop)
 		r.Post(goonseshPrefix+"/api/settings", goonseshSettingsHandler)
 		mountGoonseshMetadataRoutes(r, repo)
 		r.Get(goonseshPrefix+"/api/folders", goonseshFolders)
@@ -205,9 +212,10 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get(goonseshPrefix+"/api/tv", goonseshTvHandler(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels", goonseshTvSaveChannel(repo))
 			r.Post(goonseshPrefix+"/api/tv/channels/{channelId}/delete", goonseshTvDeleteChannel(repo))
-			r.Get(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceList(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices", goonseshTvDeviceAdd(agent))
-			r.Post(goonseshPrefix+"/api/tv/devices/{deviceId}/delete", goonseshTvDeviceRemove(agent))
+			// The remote control of the stream on the home network (goonsesh_tv_stream.go).
+			r.Get(goonseshPrefix+"/api/tv/stream", goonseshTvStreamStatus)
+			r.Post(goonseshPrefix+"/api/tv/stream", goonseshTvPickChannel)
+			r.Post(goonseshPrefix+"/api/tv/stream/remote", goonseshTvRemoteCommand)
 		})
 		r.Get(goonseshPrefix+"/api/entity/{entityType}/{entityId}", goonseshEntityHandler(repo))
 		r.Post(goonseshPrefix+"/api/entity/{entityType}/{entityId}/goonsesh", goonseshEntityLink(repo))
@@ -389,9 +397,14 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			"scanEveryMinutes": int(every / time.Minute),
 			"autoScan":         auto,
 			// GoonseshTV is on here (the app's switch): goonsesh.com shows the way in only then.
-			"tv":        goonseshTvOn(),
-			"job":       job,
-			"generated": goonseshGeneratedCounts(r.Context(), repo),
+			"tv": goonseshTvOn(),
+			// GoonseshTV streamed on the home network, and where (goonsesh_tv_stream.go): the guide
+			// shows the address to put into a television.
+			"tvStream":        goonseshTvStreamOn(),
+			"tvStreamUrl":     goonseshTvStreamURL(agent),
+			"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
+			"job":             job,
+			"generated":       goonseshGeneratedCounts(r.Context(), repo),
 			// Folders whose missing files wait for the member's word, and what keeps the library from
 			// working at all (goonsesh_tasks.go).
 			"held":     held,
@@ -403,6 +416,17 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			// The browser asking runs on this computer, which has the app's window: My Library's
 			// cloud menu opens it from here (POST /goonsesh/api/window).
 			"windowHere": own && goonsesh.CanShowWindow() && requestFromThisComputer(r),
+			// What goonsesh.com's computer overview shows of the window's "Right now" and settings:
+			// recognising videos and photos for goonsesh (and whether this computer holds it back),
+			// and the https certificate (tlscert.go).
+			"recognising": map[string]any{
+				"shareTags": goonseshShareTagsOn(agent),
+				"offered":   agent.FingerprintsOffered(),
+				"paused":    goonseshFingerprints.isPaused(),
+				"videos":    goonseshFingerprints.counts(count),
+				"photos":    goonseshPosted.counts(),
+			},
+			"https": agent.Certs().Status(),
 		})
 	}
 }

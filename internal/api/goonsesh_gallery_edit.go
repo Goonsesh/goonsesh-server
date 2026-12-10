@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,8 +68,20 @@ func goonseshGalleryMetaFor(ctx context.Context, repo models.Repository, g *mode
 	}
 	if scenes, err := repo.Scene.FindByGalleryID(ctx, g.ID); err == nil {
 		for _, sc := range scenes {
-			if sc != nil {
-				out.Videos = append(out.Videos, goonseshAlbumVid{ID: sc.ID, Title: goonseshSceneName(ctx, repo, sc)})
+			if sc == nil {
+				continue
+			}
+			out.Videos = append(out.Videos, goonseshAlbumVid{ID: sc.ID, Title: goonseshSceneName(ctx, repo, sc)})
+			// The video's source links are the album's too (the same footage): its Source tab and a
+			// post of it carry them, after its own. VideoURLs says which, so the tab does not offer to
+			// remove them there.
+			if err := sc.LoadURLs(ctx, repo.Scene); err == nil {
+				for _, link := range sc.URLs.List() {
+					if link != "" && !slices.Contains(out.URLs, link) {
+						out.URLs = append(out.URLs, link)
+						out.VideoURLs = append(out.VideoURLs, link)
+					}
+				}
 			}
 		}
 	}
