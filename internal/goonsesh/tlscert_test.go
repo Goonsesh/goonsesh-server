@@ -183,3 +183,33 @@ func TestStatusForTheHeartbeat(t *testing.T) {
 		t.Errorf("error not cut: %d", len(long))
 	}
 }
+
+func TestPublicURLStaysPlainAndHTTPSForNamesIt(t *testing.T) {
+	dataDir := t.TempDir()
+	agent := &Agent{opts: Options{StatePath: filepath.Join(dataDir, "state.json"), PublicURL: "http://192.168.0.2:9977", Port: 9977}}
+	certs := agent.Certs()
+	if got := agent.HTTPSFor("http://192.168.0.2:9977/tv"); got != "" {
+		t.Fatalf("a name without a certificate: %q", got)
+	}
+	certs.setNames("goonsesh.net", "abcdefghijklmnop")
+	certs.mu.Lock()
+	certs.cert = &tls.Certificate{Leaf: &x509.Certificate{
+		DNSNames: []string{"*.abcdefghijklmnop.goonsesh.net"}, NotAfter: time.Now().Add(60 * 24 * time.Hour),
+	}}
+	certs.mu.Unlock()
+	if got := agent.addresses()[0]; got != "https://192-168-0-2.abcdefghijklmnop.goonsesh.net:9977" {
+		t.Fatalf("named first in the list: %q", got)
+	}
+	if got := agent.publicURL(); got != "http://192.168.0.2:9977" {
+		t.Errorf("public address: %q, want the plain one", got)
+	}
+	if got := agent.HTTPSFor("http://192.168.0.2:9977/tv"); got != "https://192-168-0-2.abcdefghijklmnop.goonsesh.net:9977/tv" {
+		t.Errorf("https for the stream: %q", got)
+	}
+	if got := agent.HTTPSFor("http://localhost:9977"); got != "https://127-0-0-1.abcdefghijklmnop.goonsesh.net:9977" {
+		t.Errorf("https for localhost: %q", got)
+	}
+	if agent.HTTPSFor("https://example.com") != "" || agent.HTTPSFor("http://example.com:9977") != "" {
+		t.Error("a name for something that is no address of this computer")
+	}
+}

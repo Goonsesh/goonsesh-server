@@ -204,6 +204,11 @@ func localHostHeader(hostport string) bool {
 	if !strings.Contains(host, ".") {
 		return true
 	}
+	// One of this computer's own names over https (192-168-0-2.<label>.goonsesh.net, tlscert.go):
+	// it points into the home network and the certificate is this computer's.
+	if goonseshCerts != nil && goonseshCerts.OwnsName(host) {
+		return true
+	}
 	for _, suffix := range []string{".local", ".lan", ".home.arpa", ".internal"} {
 		if strings.HasSuffix(host, suffix) {
 			return true

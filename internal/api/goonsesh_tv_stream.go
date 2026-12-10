@@ -134,6 +134,13 @@ func goonseshTvStreamURL(agent *goonsesh.Agent) string {
 	return base + goonseshTvStreamPath0
 }
 
+func goonseshTvStreamHTTPSURL(agent *goonsesh.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	return agent.HTTPSFor(goonseshTvStreamURL(agent))
+}
+
 func (s *Server) mountGoonseshTvStream(r chi.Router, _ *goonsesh.Agent) {
 	repo := s.manager.Repository
 	r.Group(func(r chi.Router) {
@@ -268,8 +275,11 @@ func goonseshTvStreamState(agent *goonsesh.Agent, channels []goonseshTvChannel) 
 		watching[i].ChannelID = goonseshTvChannelFor(channels, goonseshTvHouse.channelOf(watching[i].Where)).ID
 	}
 	return map[string]any{
-		"on":       goonseshTvStreamOn(),
-		"url":      goonseshTvStreamURL(agent),
+		"on":  goonseshTvStreamOn(),
+		"url": goonseshTvStreamURL(agent),
+		// The same by the computer's name over https, for goonsesh.com/tv (an https page that
+		// checks the computer answers before it sends a TV there); "" without a certificate.
+		"httpsUrl": goonseshTvStreamHTTPSURL(agent),
 		"channel":  goonseshTvStreamChannel(channels).ID,
 		"watching": watching,
 	}

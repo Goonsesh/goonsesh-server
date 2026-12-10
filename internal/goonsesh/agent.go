@@ -189,9 +189,37 @@ func withHTTPSNames(list []string, hostFor func(ip string) string) []string {
 	return append(named, list...)
 }
 
-// publicURL is the likeliest of them for another device, for what can only name one.
+// publicURL is the likeliest of them for another device, for what can only name one: a plain
+// address, which a member can type and which works behind a router that refuses names pointing
+// into the home network (HTTPSFor gives the name for it).
 func (a *Agent) publicURL() string {
-	return a.addresses()[0]
+	addresses := a.addresses()
+	for _, address := range addresses {
+		if strings.HasPrefix(address, "http://") {
+			return address
+		}
+	}
+	return addresses[0]
+}
+
+// HTTPSFor is a plain address of this computer (http://192.168.0.2:9977/…) by its name over https
+// (https://192-168-0-2.<label>.goonsesh.net:9977/…), "" while there is no certificate for it.
+func (a *Agent) HTTPSFor(plain string) string {
+	u, err := url.Parse(plain)
+	if err != nil || u.Scheme != "http" {
+		return ""
+	}
+	ip := u.Hostname()
+	if ip == "localhost" {
+		ip = "127.0.0.1"
+	}
+	host := a.Certs().HostFor(ip)
+	if host == "" {
+		return ""
+	}
+	u.Scheme = "https"
+	u.Host = net.JoinHostPort(host, u.Port())
+	return u.String()
 }
 
 // maxAddresses keeps a machine full of adapters from reporting all of them.
