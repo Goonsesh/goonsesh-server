@@ -84,7 +84,24 @@ func NewerVersion(latest, current string) bool {
 			return x > y
 		}
 	}
-	return false
+	// The same numbers: a release candidate (0.2.17-rc10, the .deb's 0.2.17~rc10) is older than the
+	// release itself. A preview build stays as it is.
+	return releaseCandidate(current) && !releaseCandidate(latest) && versionSuffix(latest) == ""
+}
+
+// versionSuffix is what follows a version's numbers: "-rc10" in "0.2.17-rc10".
+func versionSuffix(version string) string {
+	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	end := strings.IndexFunc(version, func(r rune) bool { return r != '.' && (r < '0' || r > '9') })
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(version[end:])
+}
+
+func releaseCandidate(version string) bool {
+	suffix := strings.ToLower(versionSuffix(version))
+	return strings.HasPrefix(suffix, "-rc") || strings.HasPrefix(suffix, "~rc")
 }
 
 // readRelease takes what goonsesh.com answers: a version and a page on goonsesh.com itself — a

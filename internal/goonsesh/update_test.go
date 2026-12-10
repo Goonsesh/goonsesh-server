@@ -17,6 +17,10 @@ func TestWhichVersionIsNewer(t *testing.T) {
 		{"0.1.10", "0.1.9", true},
 		{"v0.2", "0.1.9 - Unofficial Build", true},
 		{"0.2.0", "0.2.0-preview.202611221200", false},
+		{"0.2.17", "0.2.17-rc10", true}, // a release candidate is told when its release is out
+		{"0.2.17", "0.2.17~rc10", true},
+		{"0.2.17-rc11", "0.2.17-rc10", false},
+		{"0.2.17", "0.2.18-rc1", false},
 		{"0.2.0", "0.3.0", false},
 		{"1.0", "0.9.9", true},
 		{"0.2.0", "unknown - Unofficial Build", false}, // a development build
