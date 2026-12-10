@@ -67,8 +67,9 @@ type goonseshGallery struct {
 	OwnTitle     string             `json:"ownTitle,omitempty"` // its own title; Title may be its video's
 	StudioRef    *goonseshRef       `json:"studioRef,omitempty"`
 	Tags         []goonseshRef      `json:"tags,omitempty"`
-	URLs         []string           `json:"urls,omitempty"`
-	Videos       []goonseshAlbumVid `json:"videos,omitempty"` // the scenes it belongs to
+	URLs         []string           `json:"urls,omitempty"`      // its own source links, then its videos'
+	VideoURLs    []string           `json:"videoUrls,omitempty"` // of URLs, the ones from its videos
+	Videos       []goonseshAlbumVid `json:"videos,omitempty"`    // the scenes it belongs to
 	Code         string             `json:"code,omitempty"`
 	Photographer string             `json:"photographer,omitempty"`
 	Rating       int                `json:"rating,omitempty"`
