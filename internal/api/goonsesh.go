@@ -199,6 +199,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		r.Get(goonseshPrefix+"/api/tasks", goonseshTasksHandler)
 		r.Post(goonseshPrefix+"/api/tasks/scan", goonseshScanNow)
 		r.Post(goonseshPrefix+"/api/tasks/clean", goonseshCleanNow)
+		r.Post(goonseshPrefix+"/api/tasks/stop", goonseshHomeStop)
 		r.Post(goonseshPrefix+"/api/settings", goonseshSettingsHandler)
 		mountGoonseshMetadataRoutes(r, repo)
 		r.Get(goonseshPrefix+"/api/folders", goonseshFolders)
@@ -415,6 +416,17 @@ func goonseshStatus(agent *goonsesh.Agent, repo models.Repository, own bool) htt
 			// The browser asking runs on this computer, which has the app's window: My Library's
 			// cloud menu opens it from here (POST /goonsesh/api/window).
 			"windowHere": own && goonsesh.CanShowWindow() && requestFromThisComputer(r),
+			// What goonsesh.com's computer overview shows of the window's "Right now" and settings:
+			// recognising videos and photos for goonsesh (and whether this computer holds it back),
+			// and the https certificate (tlscert.go).
+			"recognising": map[string]any{
+				"shareTags": goonseshShareTagsOn(agent),
+				"offered":   agent.FingerprintsOffered(),
+				"paused":    goonseshFingerprints.isPaused(),
+				"videos":    goonseshFingerprints.counts(count),
+				"photos":    goonseshPosted.counts(),
+			},
+			"https": agent.Certs().Status(),
 		})
 	}
 }

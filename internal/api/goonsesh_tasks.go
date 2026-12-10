@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -939,23 +940,56 @@ func goonseshScanNow(w http.ResponseWriter, r *http.Request) {
 
 // goonseshSettingsHandler: POST /goonsesh/api/settings {"autoScan": bool} — the automatic scans on
 // or off. Answers the switches as they are now.
+// The few switches goonsesh.com's computer overview offers (the rest stay in the window):
+// automatic scans, holding back the recognising, and "Share tags with the community".
 func goonseshSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AutoScan *bool `json:"autoScan"`
+		AutoScan           *bool `json:"autoScan"`
+		FingerprintsPaused *bool `json:"fingerprintsPaused"`
+		ShareTags          *bool `json:"shareTags"`
 	}
-	if err := readGoonseshBody(r, &in); err != nil || in.AutoScan == nil {
+	if err := readGoonseshBody(r, &in); err != nil || (in.AutoScan == nil && in.FingerprintsPaused == nil && in.ShareTags == nil) {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
-	if err := goonseshBoard.setAutoScan(*in.AutoScan); err != nil {
+	fail := func(err error) {
 		logger.Warnf("[goonsesh] settings not saved: %v", err)
 		writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "couldn't save the setting"})
-		return
+	}
+	if in.AutoScan != nil {
+		if err := goonseshBoard.setAutoScan(*in.AutoScan); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.FingerprintsPaused != nil {
+		if err := goonseshFingerprints.setPaused(*in.FingerprintsPaused); err != nil {
+			fail(err)
+			return
+		}
+	}
+	if in.ShareTags != nil {
+		agent := goonsesh.Current()
+		if agent == nil {
+			fail(errors.New("not running"))
+			return
+		}
+		if err := agent.SetShareTags(*in.ShareTags); err != nil {
+			fail(err)
+			return
+		}
+		if *in.ShareTags {
+			if err := goonseshFingerprints.setPaused(false); err != nil {
+				fail(err)
+				return
+			}
+		}
 	}
 	b := goonseshBoard
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	writeGoonseshJSON(w, http.StatusOK, map[string]any{"autoScan": b.autoScan, "nextScanAt": goonseshTime(b.nextScan)})
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"autoScan": b.autoScan, "nextScanAt": goonseshTime(b.nextScan),
+		"fingerprintsPaused": goonseshFingerprints.isPaused()})
 }
 
 // goonseshScenePush: POST /goonsesh/api/scene/{id}/push {"upload": {endpoint, headers, metadata}}.
