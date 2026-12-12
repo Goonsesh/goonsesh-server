@@ -259,15 +259,66 @@ func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID
 	}
 	n := len(result.IDs)
 	out := []int{}
+	// The picture the member chose for the card comes first (goonseshGalleryCover).
+	chosen := 0
+	if cover, err := repo.Image.CoverByGalleryID(ctx, galleryID); err == nil && cover != nil {
+		chosen = cover.ID
+		out = append(out, chosen)
+	}
 	last := -1
-	for i := 0; i < goonseshAlbumPreviewSize && i < n; i++ {
+	for i := 0; i < goonseshAlbumPreviewSize && i < n && len(out) < goonseshAlbumPreviewSize; i++ {
 		at := i * n / goonseshAlbumPreviewSize
-		if at != last {
+		if at != last && result.IDs[at] != chosen {
 			out = append(out, result.IDs[at])
-			last = at
 		}
+		last = at
 	}
 	return out, result.Count
+}
+
+// goonseshGalleryCover makes one of the album's pictures the one its card shows ({"imageId": 12};
+// 0 gives the card its first picture back).
+func goonseshGalleryCover(repo models.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ImageID int `json:"imageId"`
+		}
+		galleryID, ok := goonseshGalleryID(r)
+		if err := readGoonseshBody(r, &in); err != nil || !ok || in.ImageID < 0 {
+			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+			return
+		}
+		found := true
+		if err := txn.WithTxn(r.Context(), repo.TxnManager, func(ctx context.Context) error {
+			if in.ImageID == 0 {
+				return repo.Gallery.ResetCover(ctx, galleryID)
+			}
+			image, err := repo.Image.Find(ctx, in.ImageID)
+			if err != nil || image == nil {
+				found = false
+				return nil
+			}
+			if err := image.LoadGalleryIDs(ctx, repo.Image); err != nil {
+				return err
+			}
+			found = false
+			for _, id := range image.GalleryIDs.List() {
+				found = found || id == galleryID
+			}
+			if !found {
+				return nil
+			}
+			return repo.Gallery.SetCover(ctx, galleryID, in.ImageID)
+		}); err != nil {
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !found {
+			writeGoonseshJSON(w, http.StatusNotFound, map[string]string{"error": "photo not in this album"})
+			return
+		}
+		writeGoonseshJSON(w, http.StatusOK, map[string]int{"coverImage": in.ImageID})
+	}
 }
 
 // The orders the album overview offers, by the names the page uses.
@@ -468,14 +519,56 @@ func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {
 // album's photos on average (their short side, as for a scene's picture).
 func goonseshAlbumFilter(query url.Values) *models.GalleryFilterType {
 	filter := &models.GalleryFilterType{ImageCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
-	goonseshAlbumNamed(filter, goonseshIDs(query["performer"]), goonseshIDs(query["studio"]), goonseshIDs(query["tag"]))
 	if rating, _ := strconv.Atoi(query.Get("rating")); rating > 0 && rating <= 100 {
 		filter.Rating100 = &models.IntCriterionInput{Value: rating - 1, Modifier: models.CriterionModifierGreaterThan}
 	}
 	if rung, _ := strconv.Atoi(query.Get("quality")); goonseshQualityFloor[rung] != "" {
 		filter.AverageResolution = &models.ResolutionCriterionInput{Value: goonseshQualityFloor[rung], Modifier: models.CriterionModifierGreaterThan}
 	}
+	if query.Get("unorganized") == "1" {
+		no := false
+		filter.Organized = &no
+	}
+	// A filter names one missing field; several are several filters, each inside the one before
+	// (the names' filter goes inside the last, goonseshAlbumNamed).
+	gaps := &models.GalleryFilterType{}
+	inner, any := gaps, false
+	for _, gap := range goonseshAlbumGaps {
+		if query.Get(gap.flag) != "1" {
+			continue
+		}
+		missing := gap.missing
+		if inner.IsMissing != nil {
+			inner.And = &models.GalleryFilterType{}
+			inner = inner.And
+		}
+		inner.IsMissing = &missing
+		any = true
+	}
+	if any {
+		goonseshAlbumAnd(filter, gaps)
+	}
+	// Last: it carries an "or" (the album's names or its video's), which takes no condition after it.
+	goonseshAlbumNamed(filter, goonseshIDs(query["performer"]), goonseshIDs(query["studio"]), goonseshIDs(query["tag"]))
 	return filter
+}
+
+// goonseshAlbumGaps: "show only what still needs something" for the albums — the videos' flags
+// (goonseshSceneGaps) an album has a field for.
+var goonseshAlbumGaps = []struct{ flag, missing string }{
+	{"noperformer", "performers"},
+	{"nostudio", "studio"},
+	{"notag", "tags"},
+	{"nolink", "url"},
+}
+
+// goonseshAlbumAnd adds a condition to an album filter, inside the ones it has.
+func goonseshAlbumAnd(f *models.GalleryFilterType, more *models.GalleryFilterType) {
+	tail := f
+	for tail.And != nil {
+		tail = tail.And
+	}
+	tail.And = more
 }
 
 // goonseshAlbumNamed narrows an album filter to the albums credited with these names, every kind
@@ -502,7 +595,7 @@ func goonseshAlbumNamed(f *models.GalleryFilterType, performers, studios, tags [
 		video.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}
 	}
 	own.Or = &models.GalleryFilterType{ScenesFilter: video}
-	f.And = own
+	goonseshAlbumAnd(f, own)
 }
 
 // goonseshAlbumCount is how many albums with pictures have a performer, studio or tag (the album

@@ -179,6 +179,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get("/", goonseshGalleryHandler(repo))
 			r.Post("/credits", goonseshGalleryCredits(repo))
 			r.Post("/edit", goonseshGalleryEdit(repo))
+			r.Post("/cover", goonseshGalleryCover(repo))
 			r.Post("/merge", goonseshGalleryMerge(repo))
 		})
 		r.Get(goonseshPrefix+"/api/names", goonseshNames(repo))
