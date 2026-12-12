@@ -448,9 +448,13 @@ func goonseshRemoveFolder(w http.ResponseWriter, r *http.Request) {
 	// What was in it is no longer in any library folder: the clean-up forgets exactly that.
 	removed := filepath.Clean(found.Path)
 	mgr := manager.GetInstance()
-	go goonseshBoard.runStep(mgr, "clean", "Taking "+goonseshFolderName(removed)+" out of your library", func() (int, error) {
-		return mgr.Clean(context.Background(), manager.CleanMetadataInput{Paths: []string{removed}}), nil
-	})
+	go func() {
+		goonseshBoard.runStep(mgr, "clean", "Taking "+goonseshFolderName(removed)+" out of your library", func() (int, error) {
+			return mgr.Clean(context.Background(), manager.CleanMetadataInput{Paths: []string{removed}}), nil
+		})
+		// Their smaller copies go with them (goonsesh_lowres.go).
+		goonseshLowRes.kick()
+	}()
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"removed": true, "path": removed})
 }
 

@@ -93,8 +93,11 @@ type goonseshTaskBoard struct {
 	// the member switches it on; and the channel it plays ("" is "everything").
 	tvStream        bool
 	tvStreamChannel string
-	settings        string // where the switches are kept
-	pushing         map[int]bool
+	// Smaller copies of the videos for the Gooncave (goonsesh_lowres.go): off unless the member
+	// switches them on.
+	lowRes   bool
+	settings string // where the switches are kept
+	pushing  map[int]bool
 	// Library folders whose clean-up waits for the member: too many of their files are gone at once.
 	held []goonseshHeldFolder
 
@@ -122,6 +125,7 @@ type goonseshSettings struct {
 	TV               *bool  `json:"tv,omitempty"`
 	TVStream         bool   `json:"tvStream,omitempty"`
 	TVStreamChannel  string `json:"tvStreamChannel,omitempty"`
+	LowRes           bool   `json:"lowRes,omitempty"`
 }
 
 // loadGoonseshSettings reads the member's switches from the data folder (automatic scans on when
@@ -145,6 +149,7 @@ func loadGoonseshSettings(dir string) {
 		}
 		b.tvStream = saved.TVStream
 		b.tvStreamChannel = saved.TVStreamChannel
+		b.lowRes = saved.LowRes
 	}
 }
 
@@ -154,7 +159,7 @@ func (b *goonseshTaskBoard) saveSettings() error {
 		return nil
 	}
 	scan, covers, tv := b.autoScan, b.autoCovers, b.tv
-	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv, TVStream: b.tvStream, TVStreamChannel: b.tvStreamChannel})
+	raw, err := json.Marshal(goonseshSettings{AutoScan: &scan, AutoCovers: &covers, AlbumNamesShared: b.albumNamesShared, TV: &tv, TVStream: b.tvStream, TVStreamChannel: b.tvStreamChannel, LowRes: b.lowRes})
 	if err != nil {
 		return err
 	}
@@ -572,6 +577,8 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 	}
 	// New videos' footage fingerprints for goonsesh, in the background (goonsesh_fingerprints.go).
 	defer goonseshFingerprints.kick()
+	// And their smaller copies, where the member wants them (goonsesh_lowres.go).
+	defer goonseshLowRes.kick()
 	if !whole || len(roots) == 0 {
 		return
 	}

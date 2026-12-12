@@ -63,6 +63,8 @@ func (s *Server) startGoonsesh(stash http.Handler, cfg *config.Config) http.Hand
 	startGoonseshScheduler(s.manager)
 	// Footage fingerprints for goonsesh, while the member lets it have them (goonsesh_fingerprints.go).
 	startGoonseshFingerprints(agent, s.manager)
+	// Smaller copies of the videos for the Gooncave, where the member wants them (goonsesh_lowres.go).
+	startGoonseshLowRes(s.manager)
 	startGoonseshPostedPhotos(agent, s.manager)
 	// Photos as this computer's background and in its screen saver (goonsesh_screen.go).
 	startGoonseshScreen(agent, s.manager)
@@ -161,6 +163,7 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 		r.Route(goonseshPrefix+"/scene/{sceneId}", func(r chi.Router) {
 			r.Use(scenes.SceneCtx)
 			r.Get("/stream", scenes.StreamDirect)
+			r.Get("/stream720", goonseshSceneLowRes)
 			r.Get("/stream.m3u8", scenes.StreamHLS)
 			r.Get("/stream.m3u8/{segment}.ts", scenes.StreamHLSSegment)
 			r.Get("/screenshot", scenes.Screenshot)
@@ -464,6 +467,8 @@ type goonseshScene struct {
 	Favorite bool `json:"favorite"`
 	Saved    bool `json:"saved"`
 	OCount   int  `json:"oCount"`
+	// A smaller copy of it is there to be played (goonsesh_lowres.go): /scene/{id}/stream720.
+	LowRes bool `json:"lowRes,omitempty"`
 }
 
 // The orders the library offers, by the names the page uses.
@@ -774,6 +779,7 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 	}
 	if err := scene.LoadPrimaryFile(ctx, repo.File); err == nil {
 		if f := scene.Files.Primary(); f != nil {
+			item.LowRes = goonseshLowRes.has(scene.GetHash(config.GetInstance().GetVideoFileNamingAlgorithm()))
 			item.Duration, item.Width, item.Height = goonseshFinite(f.Duration), f.Width, f.Height
 			item.Format, item.VideoCodec, item.Size = f.Format, f.VideoCodec, f.Size
 			if item.Title == "" {
