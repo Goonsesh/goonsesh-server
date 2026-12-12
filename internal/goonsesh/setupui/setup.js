@@ -485,6 +485,20 @@
     show("home");
   }
 
+  const LOW_RES_ABOUT = "Makes a 720p copy of every bigger video, so many play smoothly at once. Needs a lot more disk space and takes a while.";
+
+  // What stands under the switch: what it does and costs while off; how far it is while on.
+  function lowResNote(lowRes) {
+    if (lowRes.on !== true) return LOW_RES_ABOUT;
+    const done = lowRes.done || 0;
+    const total = Math.max(lowRes.total || 0, done);
+    const size = done > 0 ? `, ${lowRes.size}` : "";
+    if (lowRes.full) return `${done} of ${total} videos${size}. Waiting: the drive is nearly full.`;
+    if (total === 0) return "On. No video bigger than 720p yet.";
+    if (done >= total) return `All ${total} videos${size}. Switch off to delete the copies.`;
+    return `${done} of ${total} videos${size}. The rest is made in the background.`;
+  }
+
   function renderSettings() {
     const home = state.home || {};
     text("set-account", state.ownerName ? `@${state.ownerName}` : "Connected");
@@ -496,6 +510,12 @@
     $("set-scan").checked = !!home.autoScan;
     $("set-covers").checked = home.autoCovers !== false;
     $("set-covers-row").hidden = !!home.libraryOf;
+    // Smaller copies for the Gooncave: off until switched on. On, the note says how far they are
+    // and what they take.
+    const lowRes = home.lowRes || {};
+    $("set-lowres").checked = lowRes.on === true;
+    $("set-lowres-row").hidden = !!home.libraryOf;
+    text("set-lowres-note", lowResNote(lowRes));
     // GoonseshTV is on until switched off; a computer showing another one's library has none.
     $("set-tv").checked = home.tv !== false;
     $("set-tv-row").hidden = !!home.libraryOf;
@@ -1489,6 +1509,7 @@
   $("set-login").addEventListener("change", (event) => saveSetting({ startAtLogin: event.target.checked }, event.target));
   $("set-scan").addEventListener("change", (event) => saveSetting({ autoScan: event.target.checked }, event.target));
   $("set-covers").addEventListener("change", (event) => saveSetting({ autoCovers: event.target.checked }, event.target));
+  $("set-lowres").addEventListener("change", (event) => saveSetting({ lowRes: event.target.checked }, event.target));
   $("set-tv").addEventListener("change", (event) => saveSetting({ tv: event.target.checked }, event.target));
   $("set-tv-stream").addEventListener("change", (event) => saveSetting({ tvStream: event.target.checked }, event.target));
   $("set-tv-channel").addEventListener("change", (event) => saveSetting({ tvStreamChannel: event.target.value }));

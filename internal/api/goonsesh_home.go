@@ -41,6 +41,8 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"tvStreamUrl":     goonseshTvStreamURL(agent),
 		"tvStreamChannel": goonseshBoard.tvStreamChannelID(),
 		"tvChannels":      goonseshTvChannelNames(),
+		// Smaller copies for the Gooncave: the switch, how many there are and what they take.
+		"lowRes": goonseshLowRes.status(),
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
 		"working":   running,
@@ -116,6 +118,7 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 		TVStream           *bool   `json:"tvStream"`
 		TVStreamChannel    *string `json:"tvStreamChannel"`
 		StartAtLogin       *bool   `json:"startAtLogin"`
+		LowRes             *bool   `json:"lowRes"`
 	}
 	if err := readGoonseshBody(r, &in); err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
@@ -181,6 +184,12 @@ func goonseshHomeSettings(w http.ResponseWriter, r *http.Request) {
 				fail(err)
 				return
 			}
+		}
+	}
+	if in.LowRes != nil {
+		if err := setGoonseshLowRes(*in.LowRes); err != nil {
+			fail(err)
+			return
 		}
 	}
 	if in.StartAtLogin != nil {
