@@ -31,6 +31,10 @@ type goonseshGalleryImage struct {
 	Format   string  `json:"format,omitempty"`
 	// The public post on goonsesh that shows this photo (goonsesh_posted_photos.go).
 	Posted *goonseshPostedRef `json:"posted,omitempty"`
+	// The member's marks on this one photo (goonsesh_photo_marks.go).
+	Favorite bool `json:"favorite,omitempty"`
+	Saved    bool `json:"saved,omitempty"`
+	OCount   int  `json:"oCount,omitempty"`
 }
 
 // goonseshGalleryItem is one picture of a gallery as the pages see it: a photo, or a clip.
@@ -62,6 +66,8 @@ type goonseshGallery struct {
 	Images     []goonseshGalleryImage `json:"images"`
 	Page       int                    `json:"page,omitempty"`
 	PerPage    int                    `json:"perPage,omitempty"`
+	// The pictures were narrowed to the marks asked for (goonsesh_photo_marks.go).
+	Marks bool `json:"marks,omitempty"`
 	// The album's own page and its tag panel (goonseshGalleryMetaFor); a preview under a scene
 	// leaves them out.
 	OwnTitle     string             `json:"ownTitle,omitempty"` // its own title; Title may be its video's
@@ -84,14 +90,21 @@ type goonseshAlbumVid struct {
 
 // goonseshGalleryImages is one page of a gallery's pictures, in their order, and how many it holds.
 func goonseshGalleryImages(ctx context.Context, repo models.Repository, galleryID, page, perPage int) ([]goonseshGalleryImage, int, error) {
-	return goonseshGalleryImagesPosted(ctx, repo, galleryID, page, perPage, "")
+	return goonseshGalleryImagesPosted(ctx, repo, galleryID, page, perPage, "", nil)
 }
 
 // goonseshGalleryImagesPosted is goonseshGalleryImages with posted "no" (only the pictures no
 // public post on goonsesh shows) or "yes" (only those).
-func goonseshGalleryImagesPosted(ctx context.Context, repo models.Repository, galleryID, page, perPage int, posted string) ([]goonseshGalleryImage, int, error) {
+func goonseshGalleryImagesPosted(ctx context.Context, repo models.Repository, galleryID, page, perPage int, posted string, marked *models.ImageFilterType) ([]goonseshGalleryImage, int, error) {
+	if marked == nil {
+		marked = &models.ImageFilterType{}
+	}
+	marked.Galleries = &models.MultiCriterionInput{
+		Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
+	}
+	markTags := goonseshPhotoMarkTagsOf(ctx, repo)
 	if posted == "no" || posted == "yes" {
-		return goonseshGalleryImagesByPosted(ctx, repo, galleryID, page, perPage, posted == "yes")
+		return goonseshGalleryImagesByPosted(ctx, repo, marked, markTags, page, perPage, posted == "yes")
 	}
 	sort, direction := "path", models.SortDirectionEnumAsc
 	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
@@ -99,9 +112,7 @@ func goonseshGalleryImagesPosted(ctx context.Context, repo models.Repository, ga
 			FindFilter: &models.FindFilterType{Page: &page, PerPage: &perPage, Sort: &sort, Direction: &direction},
 			Count:      true,
 		},
-		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
-			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
-		}},
+		ImageFilter: marked,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -116,22 +127,22 @@ func goonseshGalleryImagesPosted(ctx context.Context, repo models.Repository, ga
 			out = append(out, goonseshGalleryImage{ID: img.ID, Title: img.Title})
 			continue
 		}
-		out = append(out, goonseshGalleryItem(img))
+		item := goonseshGalleryItem(img)
+		markTags.mark(ctx, repo, img, &item)
+		out = append(out, item)
 	}
 	return out, result.Count, nil
 }
 
 // goonseshGalleryImagesByPosted: the gallery's pictures in their order, only the posted or the
 // not posted ones, one page of them. The ids first (all of them), then the page's pictures.
-func goonseshGalleryImagesByPosted(ctx context.Context, repo models.Repository, galleryID, page, perPage int, posted bool) ([]goonseshGalleryImage, int, error) {
+func goonseshGalleryImagesByPosted(ctx context.Context, repo models.Repository, of *models.ImageFilterType, markTags goonseshPhotoMarkTags, page, perPage int, posted bool) ([]goonseshGalleryImage, int, error) {
 	sort, direction, all := "path", models.SortDirectionEnumAsc, -1
 	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
 		QueryOptions: models.QueryOptions{
 			FindFilter: &models.FindFilterType{PerPage: &all, Sort: &sort, Direction: &direction},
 		},
-		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
-			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
-		}},
+		ImageFilter: of,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -160,7 +171,9 @@ func goonseshGalleryImagesByPosted(ctx context.Context, repo models.Repository, 
 			out = append(out, goonseshGalleryImage{ID: img.ID, Title: img.Title, Posted: goonseshPosted.of(img.ID)})
 			continue
 		}
-		out = append(out, goonseshGalleryItem(img))
+		item := goonseshGalleryItem(img)
+		markTags.mark(ctx, repo, img, &item)
+		out = append(out, item)
 	}
 	return out, len(kept), nil
 }
@@ -383,9 +396,14 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 					}
 				}
 			}
+			// The albums that hold a photo with the marks asked for.
+			marked, err := goonseshPhotoMarksAsked(query).filter(ctx, repo)
+			if err != nil {
+				return err
+			}
+			filter.ImagesFilter = marked
 			var galleries []*models.Gallery
 			var count int
-			var err error
 			if found {
 				galleries, count, err = goonseshFoundAlbums(ctx, repo, filter, find)
 			} else {
@@ -423,6 +441,9 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 		body := map[string]any{"galleries": out, "total": total, "page": page, "perPage": perPage}
 		if found {
 			body["found"] = true
+		}
+		if goonseshPhotoMarksAsked(query).any() {
+			body["marks"] = true
 		}
 		writeGoonseshJSON(w, http.StatusOK, body)
 	}
@@ -503,7 +524,15 @@ func goonseshGalleryHandler(repo models.Repository) http.HandlerFunc {
 			}
 			out = goonseshGalleryMetaFor(ctx, repo, g)
 			out.Page, out.PerPage = page, perPage
-			out.Images, out.ImageCount, err = goonseshGalleryImagesPosted(ctx, repo, g.ID, page, perPage, r.URL.Query().Get("posted"))
+			// ?liked=1 / ?saved=1 / ?cum=1: only the photos so marked, and their number ("marks" says
+			// this computer knows them).
+			asked := goonseshPhotoMarksAsked(r.URL.Query())
+			marked, err := asked.filter(ctx, repo)
+			if err != nil {
+				return err
+			}
+			out.Marks = asked.any()
+			out.Images, out.ImageCount, err = goonseshGalleryImagesPosted(ctx, repo, g.ID, page, perPage, r.URL.Query().Get("posted"), marked)
 			return err
 		})
 		if err != nil {
