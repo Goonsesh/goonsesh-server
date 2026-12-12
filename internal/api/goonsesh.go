@@ -579,7 +579,7 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 		sceneFilter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
 	}
 	if ids := goonseshIDs(query["studio"]); len(ids) > 0 {
-		sceneFilter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+		sceneFilter.Studios = goonseshStudios(ids)
 	}
 	if ids := goonseshIDs(query["tag"]); len(ids) > 0 {
 		sceneFilter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
