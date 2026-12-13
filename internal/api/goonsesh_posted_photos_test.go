@@ -38,7 +38,7 @@ func TestGoonseshGalleryPostedFilter(t *testing.T) {
 		var count int
 		if err := txn.WithReadTxn(context.Background(), lib.repo.TxnManager, func(ctx context.Context) error {
 			var err error
-			images, count, err = goonseshGalleryImagesPosted(ctx, lib.repo, gallery, page, perPage, posted)
+			images, count, err = goonseshGalleryImagesPosted(ctx, lib.repo, gallery, page, perPage, posted, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)

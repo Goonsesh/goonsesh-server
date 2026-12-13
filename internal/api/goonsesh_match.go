@@ -41,7 +41,7 @@ func (m goonseshMatch) sceneFilter() *models.SceneFilterType {
 		filter.Performers = &models.MultiCriterionInput{Value: m.performers, Modifier: models.CriterionModifierIncludesAll}
 	}
 	if len(m.studios) > 0 {
-		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: m.studios, Modifier: models.CriterionModifierIncludes}
+		filter.Studios = goonseshStudios(m.studios)
 	}
 	if len(m.tags) > 0 {
 		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: m.tags, Modifier: models.CriterionModifierIncludesAll}
@@ -55,7 +55,7 @@ func (m goonseshMatch) addToAlbums(filter *models.GalleryFilterType) {
 		filter.Performers = &models.MultiCriterionInput{Value: m.performers, Modifier: models.CriterionModifierIncludesAll}
 	}
 	if len(m.studios) > 0 {
-		filter.Studios = &models.HierarchicalMultiCriterionInput{Value: m.studios, Modifier: models.CriterionModifierIncludes}
+		filter.Studios = goonseshStudios(m.studios)
 	}
 	if len(m.tags) > 0 {
 		filter.Tags = &models.HierarchicalMultiCriterionInput{Value: m.tags, Modifier: models.CriterionModifierIncludesAll}

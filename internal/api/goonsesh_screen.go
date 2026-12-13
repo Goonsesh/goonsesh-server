@@ -197,7 +197,7 @@ func goonseshScreenImageFilter(q url.Values) *models.ImageFilterType {
 		own.Performers = &models.MultiCriterionInput{Value: performers, Modifier: models.CriterionModifierIncludes}
 	}
 	if len(studios) > 0 {
-		own.Studios = &models.HierarchicalMultiCriterionInput{Value: studios, Modifier: models.CriterionModifierIncludes}
+		own.Studios = goonseshStudios(studios)
 	}
 	if len(tags) > 0 {
 		own.Tags = &models.HierarchicalMultiCriterionInput{Value: tags, Modifier: models.CriterionModifierIncludes}

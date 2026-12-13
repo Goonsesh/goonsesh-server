@@ -166,7 +166,7 @@ func loadGoonseshEntity(ctx context.Context, repo models.Repository, kind string
 		return &goonseshEntity{
 			Type: kind, ID: s.ID, Name: s.Name, Details: s.Details, Aliases: s.Aliases.List(), URLs: s.URLs.List(),
 			Facts: facts, HasImage: hasImage, ImageVersion: s.UpdatedAt.Unix(), GoonseshID: goonseshIDOf(s.StashIDs.List()),
-			Scenes: countGoonseshScenes(ctx, repo, &models.SceneFilterType{Studios: &models.HierarchicalMultiCriterionInput{Value: includes, Modifier: models.CriterionModifierIncludes}}),
+			Scenes: countGoonseshScenes(ctx, repo, &models.SceneFilterType{Studios: goonseshStudios(includes)}),
 		}, nil
 	default:
 		t, err := repo.Tag.Find(ctx, id)

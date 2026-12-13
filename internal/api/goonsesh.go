@@ -182,6 +182,10 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 			r.Get("/", goonseshGalleryHandler(repo))
 			r.Post("/credits", goonseshGalleryCredits(repo))
 			r.Post("/edit", goonseshGalleryEdit(repo))
+			r.Post("/cover", goonseshGalleryCover(repo))
+			r.Post("/image/{imageId}/favorite", goonseshPhotoMark(repo, goonseshTagFavorite))
+			r.Post("/image/{imageId}/saved", goonseshPhotoMark(repo, goonseshTagSaved))
+			r.Post("/image/{imageId}/o", goonseshPhotoO(repo))
 			r.Post("/merge", goonseshGalleryMerge(repo))
 		})
 		r.Get(goonseshPrefix+"/api/names", goonseshNames(repo))
@@ -584,7 +588,7 @@ func goonseshSceneQueryFrom(query url.Values) (models.SceneQueryOptions, int, in
 		sceneFilter.Performers = &models.MultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
 	}
 	if ids := goonseshIDs(query["studio"]); len(ids) > 0 {
-		sceneFilter.Studios = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
+		sceneFilter.Studios = goonseshStudios(ids)
 	}
 	if ids := goonseshIDs(query["tag"]); len(ids) > 0 {
 		sceneFilter.Tags = &models.HierarchicalMultiCriterionInput{Value: ids, Modifier: models.CriterionModifierIncludes}
