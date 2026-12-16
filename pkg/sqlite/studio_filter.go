@@ -169,13 +169,17 @@ func (qb *studioFilterHandler) isMissingCriterionHandler(isMissing *string) crit
 	}
 }
 
+// Both sides use indexes. UNION counts each video once even after a Stash edit.
+const studioVideoCount = `(SELECT COUNT(*) FROM (
+    SELECT id FROM scenes WHERE studio_id = studios.id
+    UNION SELECT scene_id FROM scene_custom_fields WHERE field = 'goonsesh_studio_' || studios.id
+))`
+
 func (qb *studioFilterHandler) sceneCountCriterionHandler(sceneCount *models.IntCriterionInput) criterionHandlerFunc {
 	return func(ctx context.Context, f *filterBuilder) {
 		if sceneCount != nil {
-			f.addLeftJoin("scenes", "", "scenes.studio_id = studios.id")
-			clause, args := getIntCriterionWhereClause("count(distinct scenes.id)", *sceneCount)
-
-			f.addHaving(clause, args...)
+			clause, args := getIntCriterionWhereClause(studioVideoCount, *sceneCount)
+			f.addWhere(clause, args...)
 		}
 	}
 }

@@ -41,8 +41,8 @@ import (
 // (databases grow), or at once when a database is added.
 //
 // A member can also look one video up themselves (GET …/scene/{id}/matches, by fingerprint or by
-// words) and take a result (POST …/scene/{id}/match): that replaces title, date, description and
-// studio, since they chose it.
+// words) and take a result (POST …/scene/{id}/match): that replaces title, date and description,
+// and adds the studio to any already credited.
 
 const (
 	goonseshMetadataFile   = "goonsesh-metadata.json"
@@ -239,8 +239,8 @@ func goonseshAutomaticOptions() *identify.MetadataOptions {
 	return options
 }
 
-// goonseshChosenOptions: the member picked this result, so its title, date, description, studio,
-// code and director replace what is there; performers, tags and links are added.
+// goonseshChosenOptions: the member picked this result, so its title, date, description,
+// code and director replace what is there. Studios, performers, tags and links are added.
 func goonseshChosenOptions(cover bool) *identify.MetadataOptions {
 	no := false
 	options := &identify.MetadataOptions{SetCoverImage: &cover, SetOrganized: &no, SkipMultipleMatches: &no, SkipSingleNamePerformers: &no}
@@ -249,7 +249,7 @@ func goonseshChosenOptions(cover bool) *identify.MetadataOptions {
 	}
 	create := true
 	options.FieldOptions = append(options.FieldOptions,
-		&identify.FieldOptions{Field: "studio", Strategy: identify.FieldStrategyOverwrite, CreateMissing: &create},
+		&identify.FieldOptions{Field: "studio", Strategy: identify.FieldStrategyMerge, CreateMissing: &create},
 		&identify.FieldOptions{Field: "performers", Strategy: identify.FieldStrategyMerge, CreateMissing: &create},
 		&identify.FieldOptions{Field: "tags", Strategy: identify.FieldStrategyMerge, CreateMissing: &create},
 	)
@@ -884,8 +884,8 @@ func goonseshSceneMatchImage(w http.ResponseWriter, r *http.Request) {
 }
 
 // goonseshSceneMatchApply: POST /goonsesh/api/scene/{id}/match {key, cover} — the member takes a
-// result: its title, date, description, studio, code and director replace the video's, its
-// performers, tags and link are added; cover: its picture becomes the thumbnail.
+// result: its title, date, description, code and director replace the video's, its
+// studio, performers, tags and link are added; cover: its picture becomes the thumbnail.
 func goonseshSceneMatchApply(repo models.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -913,6 +913,24 @@ func goonseshSceneMatchApply(repo models.Repository) http.HandlerFunc {
 			logger.Warnf("[goonsesh] taking a result for scene %d: %v", scene.ID, err)
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't fill this video in."})
 			return
+		}
+		// The native metadata merge fills an empty studio. Add an extra
+		// credit explicitly when a studio was already set.
+		if picked := match.scene.Studio; scene.StudioID != nil && picked != nil && strings.TrimSpace(picked.Name) != "" {
+			err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
+				partial := models.NewScenePartial()
+				id, _ := strconv.Atoi(goonseshText(picked.StoredID))
+				change := goonseshCreditChange{Action: "add", Type: "studio", ID: id, Name: picked.Name}
+				if err := changeSceneStudio(ctx, repo, scene.ID, change, &partial); err != nil {
+					return err
+				}
+				_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
+				return err
+			})
+			if err != nil {
+				writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't add the studio."})
+				return
+			}
 		}
 		// The names taken are its albums' too.
 		if err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {

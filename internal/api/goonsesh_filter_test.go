@@ -117,7 +117,7 @@ func TestEditingManyVideosAtOnce(t *testing.T) {
 				return err
 			}
 			for _, id := range in.IDs {
-				if _, err := lib.repo.Scene.UpdatePartial(ctx, id, partial); err != nil {
+				if err := applyBulkCredits(ctx, lib.repo, id, partial, in.Changes); err != nil {
 					return err
 				}
 			}

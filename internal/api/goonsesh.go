@@ -443,6 +443,7 @@ type goonseshRef struct {
 	Name string `json:"name"`
 	// The goonsesh page this name was found to be (goonsesh_entity.go), if any.
 	GoonseshID string `json:"goonseshId,omitempty"`
+	Inherited  bool   `json:"inherited,omitempty"`
 }
 
 type goonseshScene struct {
@@ -461,7 +462,8 @@ type goonseshScene struct {
 	URLs       []string `json:"urls"`
 	UpdatedAt  string   `json:"updatedAt"` // names the cover's version (a new cover is an update)
 	// With ids, so the page can filter by them.
-	StudioRef *goonseshRef `json:"studioRef,omitempty"`
+	StudioRef  *goonseshRef  `json:"studioRef,omitempty"`
+	StudioRefs []goonseshRef `json:"studioRefs"`
 	// The studio's parent in Stash (a network over its series): on goonsesh a video of a series
 	// has both as its studios.
 	ParentStudioRef *goonseshRef  `json:"parentStudioRef,omitempty"`
@@ -795,16 +797,10 @@ func goonseshSceneFor(ctx context.Context, repo models.Repository, scene *models
 	if item.Title == "" {
 		item.Title = scene.GetTitle()
 	}
-	if scene.StudioID != nil {
-		if studio, err := repo.Studio.Find(ctx, *scene.StudioID); err == nil && studio != nil {
-			item.Studio = studio.Name
-			_ = studio.LoadStashIDs(ctx, repo.Studio)
-			item.StudioRef = &goonseshRef{ID: studio.ID, Name: studio.Name, GoonseshID: goonseshIDOf(studio.StashIDs.List())}
-			if parent := goonseshParentStudio(ctx, repo, studio); parent != nil {
-				_ = parent.LoadStashIDs(ctx, repo.Studio)
-				item.ParentStudioRef = &goonseshRef{ID: parent.ID, Name: parent.Name, GoonseshID: goonseshIDOf(parent.StashIDs.List())}
-			}
-		}
+	item.StudioRefs, item.ParentStudioRef = sceneStudioRefs(ctx, repo, scene, true)
+	if len(item.StudioRefs) > 0 {
+		item.StudioRef = &item.StudioRefs[0]
+		item.Studio = item.StudioRef.Name
 	}
 	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err == nil && len(scene.PerformerIDs.List()) > 0 {
 		if performers, err := repo.Performer.FindMany(ctx, scene.PerformerIDs.List()); err == nil {

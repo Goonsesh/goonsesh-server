@@ -51,15 +51,8 @@ func goonseshBulkPartial(ctx context.Context, repo models.Repository, in goonses
 				removeTags = append(removeTags, id)
 			}
 		case "studio":
-			if change.Action == "remove" {
-				partial.StudioID = models.NewOptionalIntPtr(nil)
-				continue
-			}
-			id, err := goonseshCreditID(ctx, repo, "studio", change.ID, change.Name)
-			if err != nil {
-				return partial, err
-			}
-			partial.StudioID = models.NewOptionalInt(id)
+			// Applied for each video in applyBulkCredits.
+			continue
 		default:
 			return partial, errors.New("unknown type")
 		}
@@ -94,6 +87,33 @@ func goonseshBulkPartial(ctx context.Context, repo models.Repository, in goonses
 	return partial, nil
 }
 
+// Studios are per-video, unlike the common changes. Apply each before
+// reading the next so even a batch of several studio credits is additive.
+func applyBulkCredits(ctx context.Context, repo models.Repository, id int, partial models.ScenePartial, changes []goonseshCreditChange) error {
+	apply := func() error {
+		if err := goonseshShareWithAlbums(ctx, repo, id, partial); err != nil {
+			return err
+		}
+		_, err := repo.Scene.UpdatePartial(ctx, id, partial)
+		return err
+	}
+	for _, change := range changes {
+		if change.Type != "studio" {
+			continue
+		}
+		if partial.StudioID.Set {
+			if err := apply(); err != nil {
+				return err
+			}
+			partial = models.NewScenePartial()
+		}
+		if err := changeSceneStudio(ctx, repo, id, change, &partial); err != nil {
+			return err
+		}
+	}
+	return apply()
+}
+
 // goonseshScenesEdit: POST /goonsesh/api/scenes/edit — the same change for every video named. All
 // of them or none: a video that is not there fails the lot, so the page never shows half a change.
 func goonseshScenesEdit(repo models.Repository) http.HandlerFunc {
@@ -116,11 +136,7 @@ func goonseshScenesEdit(repo models.Repository) http.HandlerFunc {
 					continue
 				}
 				seen[id] = true
-				// Each video's albums share its names (goonseshShareWithAlbums).
-				if err := goonseshShareWithAlbums(ctx, repo, id, partial); err != nil {
-					return err
-				}
-				if _, err := repo.Scene.UpdatePartial(ctx, id, partial); err != nil {
+				if err := applyBulkCredits(ctx, repo, id, partial, in.Changes); err != nil {
 					return err
 				}
 				changed++

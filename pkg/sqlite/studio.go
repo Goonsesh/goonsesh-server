@@ -319,6 +319,11 @@ func (qb *StudioStore) Update(ctx context.Context, updatedObject *models.UpdateS
 }
 
 func (qb *StudioStore) Destroy(ctx context.Context, id int) error {
+	// Extra credits have no native studio foreign key. Never let a reused ID inherit them.
+	if _, err := exec(ctx, dialect.Delete(scenesCustomFieldsTable).Where(
+		scenesCustomFieldsTable.Col("field").Eq(fmt.Sprintf("goonsesh_studio_%d", id)))); err != nil {
+		return err
+	}
 	// must handle image checksums manually
 	if err := qb.destroyImage(ctx, id); err != nil {
 		return err
@@ -757,7 +762,7 @@ func (qb *StudioStore) getStudioSort(findFilter *models.FindFilterType) (string,
 	case "tag_count":
 		sortQuery += getCountSort(studioTable, studiosTagsTable, studioIDColumn, direction)
 	case "scenes_count":
-		sortQuery += getCountSort(studioTable, sceneTable, studioIDColumn, direction)
+		sortQuery += " ORDER BY " + studioVideoCount + " " + getSortDirection(direction)
 	case "scenes_duration":
 		sortQuery += qb.sortByScenesDuration(direction)
 	case "scenes_size":

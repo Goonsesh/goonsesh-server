@@ -210,7 +210,7 @@ func goonseshShareWithAlbums(ctx context.Context, repo models.Repository, sceneI
 		return err
 	}
 	var before *int
-	if studio && change.StudioID.Null {
+	if studio {
 		scene, err := repo.Scene.Find(ctx, sceneID)
 		if err != nil || scene == nil {
 			return err
@@ -235,7 +235,7 @@ func goonseshShareWithAlbums(ctx context.Context, repo models.Repository, sceneI
 		album.PerformerIDs = performers
 		album.TagIDs = tags
 		switch {
-		case studio && !change.StudioID.Null:
+		case studio && !change.StudioID.Null && (before == nil || g.StudioID == nil || *g.StudioID == *before):
 			album.StudioID = change.StudioID
 		case studio && before != nil && g.StudioID != nil && *g.StudioID == *before:
 			album.StudioID = models.NewOptionalIntPtr(nil)

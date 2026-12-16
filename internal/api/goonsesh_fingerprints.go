@@ -517,15 +517,12 @@ func goonseshSceneMeta(ctx context.Context, repo models.Repository, scene *model
 	if scene.Date != nil {
 		meta.Date = scene.Date.String()
 	}
-	if scene.StudioID != nil {
-		if studio, err := repo.Studio.Find(ctx, *scene.StudioID); err == nil && studio != nil {
-			names := []string{studio.Name}
-			if parent := goonseshParentStudio(ctx, repo, studio); parent != nil {
-				names = append(names, parent.Name)
-			}
-			meta.Studios = goonseshMetaNames(names, 2)
-		}
+	studios, _ := sceneStudioRefs(ctx, repo, scene, false)
+	var studioNames []string
+	for _, studio := range studios {
+		studioNames = append(studioNames, studio.Name)
 	}
+	meta.Studios = goonseshMetaNames(studioNames, 30)
 	if err := scene.LoadPerformerIDs(ctx, repo.Scene); err == nil && len(scene.PerformerIDs.List()) > 0 {
 		if performers, err := repo.Performer.FindMany(ctx, scene.PerformerIDs.List()); err == nil {
 			names := make([]string, 0, len(performers))

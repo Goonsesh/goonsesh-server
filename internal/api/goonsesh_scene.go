@@ -373,14 +373,8 @@ func goonseshSceneCredits(repo models.Repository) http.HandlerFunc {
 					partial.TagIDs = update
 				}
 			case "studio":
-				if in.Action == "remove" {
-					partial.StudioID = models.NewOptionalIntPtr(nil)
-				} else {
-					id, err := goonseshCreditID(ctx, repo, "studio", in.ID, in.Name)
-					if err != nil {
-						return err
-					}
-					partial.StudioID = models.NewOptionalInt(id)
+				if err := changeSceneStudio(ctx, repo, scene.ID, in, &partial); err != nil {
+					return err
 				}
 			case "gallery":
 				// A photo album under this scene (it takes over what the scene says), or off it.

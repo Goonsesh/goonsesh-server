@@ -830,7 +830,14 @@ func (m *hierarchicalMultiCriterionHandlerBuilder) handler(c *models.Hierarchica
 
 				switch criterion.Modifier {
 				case models.CriterionModifierIncludes:
-					f.addWhere(fmt.Sprintf("%s.%s IN (SELECT column2 FROM (%s))", m.primaryTable, m.foreignFK, valuesClause))
+					if m.primaryTable == sceneTable && m.foreignFK == studioIDColumn {
+						// Goonsesh credits include secondary studios and their networks.
+						f.addWhere(fmt.Sprintf(`(scenes.studio_id IN (SELECT column2 FROM (%[1]s))
+                            OR scenes.id IN (SELECT scene_id FROM scene_custom_fields
+                            WHERE field IN (SELECT 'goonsesh_studio_' || column2 FROM (%[1]s))))`, valuesClause))
+					} else {
+						f.addWhere(fmt.Sprintf("%s.%s IN (SELECT column2 FROM (%s))", m.primaryTable, m.foreignFK, valuesClause))
+					}
 				case models.CriterionModifierIncludesAll:
 					f.addWhere(fmt.Sprintf("%s.%s IN (SELECT column2 FROM (%s))", m.primaryTable, m.foreignFK, valuesClause))
 					f.addHaving(fmt.Sprintf("count(distinct %s.%s) IS %d", m.primaryTable, m.foreignFK, len(criterion.Value)))
