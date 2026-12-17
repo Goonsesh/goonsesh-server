@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -211,7 +212,7 @@ func runApp(cfg *config.Config) {
 		menu.Update()
 	})
 	// The screens' real pixels, for photos made to their size.
-	screen.AttachScreens(func() []screen.Size { return screenSizes(app) })
+	screen.AttachScreens(func() []screen.Display { return screenSizes(app) })
 
 	menu.AddSeparator()
 	startAtLogin := menu.AddCheckbox("Start at login", autostartEnabled(app))
@@ -276,8 +277,8 @@ func autostartEnabled(app *application.App) bool {
 }
 
 // screenSizes are the screens in real pixels, the main one first.
-func screenSizes(app *application.App) []screen.Size {
-	var out []screen.Size
+func screenSizes(app *application.App) []screen.Display {
+	var out []screen.Display
 	for _, sc := range app.Screen.GetAll() {
 		if sc == nil {
 			continue
@@ -290,10 +291,15 @@ func screenSizes(app *application.App) []screen.Size {
 		if sc.PhysicalBounds.Width > size.Width {
 			size = screen.Size{Width: sc.PhysicalBounds.Width, Height: sc.PhysicalBounds.Height}
 		}
+		bounds := sc.Bounds
+		if runtime.GOOS == "windows" {
+			bounds = sc.PhysicalBounds
+		}
+		display := screen.Display{Size: size, Bounds: image.Rect(bounds.X, bounds.Y, bounds.X+bounds.Width, bounds.Y+bounds.Height)}
 		if sc.IsPrimary {
-			out = append([]screen.Size{size}, out...)
+			out = append([]screen.Display{display}, out...)
 		} else {
-			out = append(out, size)
+			out = append(out, display)
 		}
 	}
 	return out

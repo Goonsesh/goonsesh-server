@@ -22,3 +22,6 @@ func wallpaperPath() string { return "" }
 func scrubWallpaper(string) (int, error) { return 0, nil }
 
 func clearOverlay() {}
+
+func supportsPerScreen() bool     { return false }
+func setPerScreen([]string) error { return ErrUnsupported }

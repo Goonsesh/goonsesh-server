@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,7 @@ const (
 // goonseshScreenSettings is what the member chose. The zero value is "nothing on the screen".
 type goonseshScreenSettings struct {
 	Wallpaper             bool `json:"wallpaper"`
+	PerScreen             bool `json:"perScreen"`
 	WallpaperEveryMinutes int  `json:"wallpaperEveryMinutes"`
 	Saver                 bool `json:"saver"`
 	SaverEverySeconds     int  `json:"saverEverySeconds"`
@@ -470,18 +472,21 @@ type goonseshScreenRunner struct {
 	wake     chan struct{}
 	started  bool
 	// The background is due now (turned on, other photos chosen, "next").
-	wallpaperDue  bool
-	wallpaperAt   time.Time
-	wallpaperErr  string
-	wallpaperFile string
-	saverSetUp    string // the settings the saver was installed with ("" not yet)
-	saverErr      string
-	saverSwapAt   time.Time
-	saverAllIn    bool          // fewer photos match than the folder holds, and all of them are in it
-	saverOnSince  time.Time     // the screen saver came on the screen (zero while it is not)
-	saverStream   time.Duration // a photo is swapped this often because it is on the screen (0: slow)
-	peersUntil    time.Time     // the settings were looked at: the other computers are wanted a while
-	scrubbed      bool          // leftovers looked for once since this start (scrubLeftovers)
+	wallpaperMu       sync.Mutex
+	wallpaperStopping bool
+	wallpaperDue      bool
+	wallpaperAt       time.Time
+	wallpaperErr      string
+	wallpaperFiles    []string
+	wallpaperLayout   []screen.Display
+	saverSetUp        string // the settings the saver was installed with ("" not yet)
+	saverErr          string
+	saverSwapAt       time.Time
+	saverAllIn        bool          // fewer photos match than the folder holds, and all of them are in it
+	saverOnSince      time.Time     // the screen saver came on the screen (zero while it is not)
+	saverStream       time.Duration // a photo is swapped this often because it is on the screen (0: slow)
+	peersUntil        time.Time     // the settings were looked at: the other computers are wanted a while
+	scrubbed          bool          // leftovers looked for once since this start (scrubLeftovers)
 }
 
 var goonseshScreen = &goonseshScreenRunner{wake: make(chan struct{}, 1)}
@@ -612,11 +617,12 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 
 	// The background.
 	if allowed && hasScreen && support.Wallpaper && settings.Wallpaper {
+		displays := screen.WallpaperLayout(screen.Screens(), settings.PerScreen && support.PerScreen)
 		s.mu.Lock()
-		due := s.wallpaperDue || time.Since(s.wallpaperAt) >= time.Duration(settings.WallpaperEveryMinutes)*time.Minute
+		due := s.wallpaperDue || !slices.Equal(s.wallpaperLayout, displays) || time.Since(s.wallpaperAt) >= time.Duration(settings.WallpaperEveryMinutes)*time.Minute
 		s.mu.Unlock()
-		if due {
-			s.changeWallpaper(ctx, settings, size)
+		if due && len(displays) > 0 {
+			s.changeWallpaper(ctx, settings, displays)
 		}
 	} else {
 		s.putBackWallpaper()
@@ -638,13 +644,7 @@ func (s *goonseshScreenRunner) step(ctx context.Context) {
 	s.tellMenu()
 }
 
-// nextPhoto is the next photo for the settings, from this library or the chosen computer's.
-func (s *goonseshScreenRunner) nextPhoto(ctx context.Context, settings goonseshScreenSettings, size screen.Size) ([]byte, error) {
-	data, _, err := s.nextPhotoWithID(ctx, settings, size, "wallpaper")
-	return data, err
-}
-
-// nextPhotoWithID is nextPhoto with the photo's id in its library ("" where it is not known).
+// nextPhotoWithID picks from the local library or the selected computer.
 // seq names who asks ("wallpaper", "saver"): in galleries order each keeps its own place.
 func (s *goonseshScreenRunner) nextPhotoWithID(ctx context.Context, settings goonseshScreenSettings, size screen.Size, seq string) ([]byte, string, error) {
 	q := settings.Photos.query()
@@ -696,31 +696,74 @@ func (s *goonseshScreenRunner) wallpaperDir() string {
 	return filepath.Join(s.dataDir, "wallpaper")
 }
 
-func (s *goonseshScreenRunner) changeWallpaper(ctx context.Context, settings goonseshScreenSettings, size screen.Size) {
-	data, err := s.nextPhoto(ctx, settings, size)
+// Retry a repeat at a shuffle boundary. A small library or an older peer
+// without photo IDs must still be able to fill the desktop.
+func wallpaperPhotos(displays []screen.Display, pick func(screen.Size) ([]byte, string, error)) ([][]byte, error) {
+	used := map[string]bool{}
+	photos := make([][]byte, 0, len(displays))
+	for _, display := range displays {
+		for attempt := 0; ; attempt++ {
+			data, id, err := pick(screen.Clamp(display.Size))
+			if err != nil {
+				return nil, err
+			}
+			if id != "" && used[id] && attempt < len(used) {
+				continue
+			}
+			used[id] = true
+			photos = append(photos, data)
+			break
+		}
+	}
+	return photos, nil
+}
+
+func (s *goonseshScreenRunner) changeWallpaper(ctx context.Context, settings goonseshScreenSettings, displays []screen.Display) {
+	s.mu.Lock()
+	if s.wallpaperStopping || !s.settings.Wallpaper || settings.PerScreen != s.settings.PerScreen || settings.Source != s.settings.Source || settings.Photos.query().Encode() != s.settings.Photos.query().Encode() {
+		s.mu.Unlock()
+		return
+	}
+	s.wallpaperDue = false
+	s.wallpaperLayout = displays
+	s.mu.Unlock()
+	photos, err := wallpaperPhotos(displays, func(size screen.Size) ([]byte, string, error) {
+		return s.nextPhotoWithID(ctx, settings, size, "wallpaper")
+	})
 	if err == nil {
-		// A new name every time: macOS keeps showing a picture it knows by its path.
-		path := filepath.Join(s.wallpaperDir(), fmt.Sprintf("wallpaper-%d.jpg", time.Now().UnixMilli()))
-		if err = screen.WriteFileAtomic(path, data); err == nil {
+		// Never delay restoring the original wallpaper for a slow remote photo.
+		s.wallpaperMu.Lock()
+		defer s.wallpaperMu.Unlock()
+		base := filepath.Join(s.wallpaperDir(), fmt.Sprintf("wallpaper-%d", time.Now().UnixNano()))
+		var paths []string
+		paths, err = screen.PrepareWallpapers(base, displays, photos)
+		if err == nil {
 			s.mu.Lock()
+			if s.wallpaperStopping || !s.settings.Wallpaper || s.wallpaperDue {
+				s.mu.Unlock()
+				for _, p := range paths {
+					_ = os.Remove(p)
+				}
+				return
+			}
 			if !s.state.WallpaperOurs && s.state.Original == nil {
 				s.state.Original = screen.CurrentWallpaper()
 			}
 			s.state.WallpaperOurs = true
 			s.saveStateLocked()
+			previous := s.wallpaperFiles
 			s.mu.Unlock()
-			if err = screen.SetWallpaper(path); err == nil {
+			err = screen.SetWallpapers(paths, len(displays) > 1)
+			if err == nil {
 				s.mu.Lock()
-				previous := s.wallpaperFile
-				s.wallpaperFile = path
+				s.wallpaperFiles = paths
 				s.mu.Unlock()
-				goonseshKeepNewest(s.wallpaperDir(), "wallpaper-", 2, path, previous)
 			}
+			goonseshKeepNewest(s.wallpaperDir(), "wallpaper-", 0, append(previous, paths...)...)
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.wallpaperDue = false
 	s.wallpaperAt = time.Now()
 	if err != nil {
 		if s.wallpaperErr != err.Error() {
@@ -761,6 +804,8 @@ func goonseshKeepNewest(dir, prefix string, keep int, keepPaths ...string) {
 
 // putBackWallpaper gives the member their own background back, once.
 func (s *goonseshScreenRunner) putBackWallpaper() {
+	s.wallpaperMu.Lock()
+	defer s.wallpaperMu.Unlock()
 	s.mu.Lock()
 	ours, original := s.state.WallpaperOurs, s.state.Original
 	s.mu.Unlock()
@@ -789,7 +834,8 @@ func (s *goonseshScreenRunner) putBackWallpaper() {
 	}
 	s.mu.Lock()
 	s.state.WallpaperOurs, s.state.Original = false, nil
-	s.wallpaperFile = ""
+	s.wallpaperFiles = nil
+	s.wallpaperLayout = nil
 	s.saveStateLocked()
 	s.mu.Unlock()
 	_ = os.RemoveAll(s.wallpaperDir())
@@ -1015,6 +1061,7 @@ func (s *goonseshScreenRunner) removeSaver() {
 func goonseshScreenShutdown() {
 	s := goonseshScreen
 	s.mu.Lock()
+	s.wallpaperStopping = true
 	ours := s.state.WallpaperOurs
 	s.mu.Unlock()
 	if !ours {
@@ -1161,6 +1208,7 @@ func (s *goonseshScreenRunner) countPhotos(ctx context.Context, settings goonses
 // goonseshScreenInput is a change from a settings screen: only what it names changes.
 type goonseshScreenInput struct {
 	Wallpaper             *bool                 `json:"wallpaper"`
+	PerScreen             *bool                 `json:"perScreen"`
 	WallpaperEveryMinutes *int                  `json:"wallpaperEveryMinutes"`
 	Saver                 *bool                 `json:"saver"`
 	SaverEverySeconds     *int                  `json:"saverEverySeconds"`
@@ -1175,6 +1223,9 @@ func (s *goonseshScreenRunner) apply(in goonseshScreenInput) error {
 	next := s.settings
 	if in.Wallpaper != nil {
 		next.Wallpaper = *in.Wallpaper
+	}
+	if in.PerScreen != nil {
+		next.PerScreen = *in.PerScreen
 	}
 	if in.WallpaperEveryMinutes != nil {
 		next.WallpaperEveryMinutes = *in.WallpaperEveryMinutes
@@ -1210,7 +1261,7 @@ func (s *goonseshScreenRunner) apply(in goonseshScreenInput) error {
 		s.settings = prev
 		return err
 	}
-	if photosChanged || turnedOn {
+	if photosChanged || turnedOn || next.PerScreen != prev.PerScreen {
 		s.wallpaperDue = true
 	}
 	if photosChanged {
@@ -1250,14 +1301,14 @@ func goonseshScreenNext(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	settings := s.settings
 	s.mu.Unlock()
-	size, ok := screen.MainSize()
-	if !s.allowed() || !ok || !settings.Wallpaper {
+	displays := screen.WallpaperLayout(screen.Screens(), settings.PerScreen && screen.Supported().PerScreen)
+	if !s.allowed() || len(displays) == 0 || !settings.Wallpaper {
 		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "The background is off."})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), goonseshPeerPhotoTimeout)
 	defer cancel()
-	s.changeWallpaper(ctx, settings, size)
+	s.changeWallpaper(ctx, settings, displays)
 	writeGoonseshJSON(w, http.StatusOK, s.view(r.Context()))
 }
 

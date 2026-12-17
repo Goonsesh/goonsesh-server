@@ -42,9 +42,14 @@ func systemParameters(action, param uint32, pv unsafe.Pointer) error {
 	return nil
 }
 
-func setWallpaper(path string) error {
+func supportsPerScreen() bool           { return true }
+func setPerScreen(paths []string) error { return setStyledWallpaper(paths[0], "22") }
+func setWallpaper(path string) error    { return setStyledWallpaper(path, "10") }
+
+// WallpaperStyle 22 spans a single picture across the virtual desktop.
+func setStyledWallpaper(path, style string) error {
 	if key, err := registry.OpenKey(registry.CURRENT_USER, desktopKey, registry.SET_VALUE); err == nil {
-		_ = key.SetStringValue("WallpaperStyle", "10")
+		_ = key.SetStringValue("WallpaperStyle", style)
 		_ = key.SetStringValue("TileWallpaper", "0")
 		key.Close()
 	}

@@ -29,11 +29,11 @@ type Size struct {
 
 var (
 	screensMu sync.RWMutex
-	screensFn func() []Size
+	screensFn func() []Display
 )
 
 // AttachScreens is called by the desktop app with how the screens' sizes are read (main first).
-func AttachScreens(fn func() []Size) {
+func AttachScreens(fn func() []Display) {
 	screensMu.Lock()
 	screensFn = fn
 	screensMu.Unlock()
@@ -41,7 +41,7 @@ func AttachScreens(fn func() []Size) {
 
 // Screens are this computer's screens, the main one first; none where the server runs without a
 // window (a NAS, Docker, --headless): there is no screen to put anything on.
-func Screens() (out []Size) {
+func Screens() (out []Display) {
 	screensMu.RLock()
 	fn := screensFn
 	screensMu.RUnlock()
@@ -68,7 +68,7 @@ func MainSize() (Size, bool) {
 	if len(screens) == 0 {
 		return Size{}, false
 	}
-	return Clamp(screens[0]), true
+	return Clamp(screens[0].Size), true
 }
 
 // Clamp keeps a size between a small window and 5K, keeping its shape.
@@ -89,6 +89,7 @@ var ErrUnsupported = errors.New("not possible on this computer")
 
 // Support says what this computer can do, and in a few words why not.
 type Support struct {
+	PerScreen    bool   `json:"perScreen"`
 	Wallpaper    bool   `json:"wallpaper"`
 	WallpaperWhy string `json:"wallpaperWhy,omitempty"`
 	Saver        bool   `json:"saver"`
@@ -101,7 +102,8 @@ type Support struct {
 // Supported is what this computer can do right now.
 func Supported() Support {
 	var s Support
-	if len(Screens()) == 0 {
+	displays := Screens()
+	if len(displays) == 0 {
 		s.WallpaperWhy, s.SaverWhy = "no-screen", "no-screen"
 		return s
 	}
@@ -109,6 +111,7 @@ func Supported() Support {
 		s.WallpaperWhy = why
 	} else {
 		s.Wallpaper = true
+		s.PerScreen = supportsPerScreen() && len(WallpaperLayout(displays, true)) > 1
 	}
 	if why := saverSupport(); why != "" {
 		s.SaverWhy = why
@@ -119,16 +122,22 @@ func Supported() Support {
 	return s
 }
 
-// SetWallpaper makes the picture at path the background of every screen.
-func SetWallpaper(path string) error {
-	if why := wallpaperSupport(); why != "" {
+// SetWallpapers applies a prepared set, or one shared picture.
+func SetWallpapers(paths []string, separate bool) error {
+	if len(paths) == 0 || wallpaperSupport() != "" {
 		return ErrUnsupported
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err
+	for i, path := range paths {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		paths[i] = abs
 	}
-	return setWallpaper(abs)
+	if separate {
+		return setPerScreen(paths)
+	}
+	return setWallpaper(paths[0])
 }
 
 // Saved is the background as it was before this app changed it, to put back.

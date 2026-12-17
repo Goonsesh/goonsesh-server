@@ -88,17 +88,17 @@ func gsettingsString(schema, key string) (string, bool) {
 	return strings.Trim(out, "'"), true
 }
 
+func supportsPerScreen() bool { return detectDesktop() == desktopGNOME }
+func setPerScreen(paths []string) error {
+	if !supportsPerScreen() {
+		return ErrUnsupported
+	}
+	return setGNOMEWallpaper(paths[0], "spanned")
+}
 func setWallpaper(path string) error {
 	switch detectDesktop() {
 	case desktopGNOME:
-		const schema = "org.gnome.desktop.background"
-		_, _ = run("gsettings", "set", schema, "picture-options", "zoom")
-		if _, err := run("gsettings", "set", schema, "picture-uri", fileURI(path)); err != nil {
-			return err
-		}
-		// Since GNOME 42 the dark style has its own picture; without it nothing changes in dark mode.
-		_, _ = run("gsettings", "set", schema, "picture-uri-dark", fileURI(path))
-		return nil
+		return setGNOMEWallpaper(path, "zoom")
 	case desktopCinnamon:
 		_, _ = run("gsettings", "set", "org.cinnamon.desktop.background", "picture-options", "zoom")
 		_, err := run("gsettings", "set", "org.cinnamon.desktop.background", "picture-uri", fileURI(path))
@@ -224,3 +224,16 @@ func wallpaperPath() string {
 func scrubWallpaper(string) (int, error) { return 0, nil }
 
 func clearOverlay() {}
+
+func setGNOMEWallpaper(path, style string) error {
+	const schema = "org.gnome.desktop.background"
+	if _, err := run("gsettings", "set", schema, "picture-options", style); err != nil {
+		return err
+	}
+	if _, err := run("gsettings", "set", schema, "picture-uri", fileURI(path)); err != nil {
+		return err
+	}
+	// Since GNOME 42 the dark style has its own picture; without it nothing changes in dark mode.
+	_, _ = run("gsettings", "set", schema, "picture-uri-dark", fileURI(path))
+	return nil
+}

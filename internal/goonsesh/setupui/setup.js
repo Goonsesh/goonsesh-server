@@ -911,6 +911,8 @@
     $("scr-wallpaper-row").hidden = !support.wallpaper;
     $("scr-wallpaper").checked = wallpaper;
     text("scr-wallpaper-note", wallpaper ? "Your own background comes back when this is off." : "");
+    $("scr-per-screen-row").hidden = !wallpaper || !support.perScreen;
+    $("scr-per-screen").checked = Boolean(set.perScreen);
     $("scr-wallpaper-every-row").hidden = !wallpaper;
     fillSelect("scr-wallpaper-every", WALLPAPER_EVERY, set.wallpaperEveryMinutes || 15);
 
@@ -929,7 +931,7 @@
     $("scr-source-row").hidden = sources.length < 2;
     fillSelect("scr-source", sources.map((row) => [row.id, row.this ? `${row.name} (this one)` : row.online ? row.name : `${row.name} (off)`]), set.source || "");
 
-    ["scr-wallpaper", "scr-wallpaper-every", "scr-next", "scr-saver", "scr-saver-every", "scr-saver-idle",
+    ["scr-wallpaper", "scr-per-screen", "scr-wallpaper-every", "scr-next", "scr-saver", "scr-saver-every", "scr-saver-idle",
       "scr-source"].forEach((id) => { $(id).disabled = screenBusy; });
 
     renderFilter(photos, set.source || "");
@@ -1562,6 +1564,7 @@
   }));
   $("manage").addEventListener("click", () => openExternal("manage"));
   $("scr-wallpaper").addEventListener("change", (event) => saveScreen({ wallpaper: event.target.checked }));
+  $("scr-per-screen").addEventListener("change", (event) => saveScreen({ perScreen: event.target.checked }));
   $("scr-wallpaper-every").addEventListener("change", (event) => saveScreen({ wallpaperEveryMinutes: Number(event.target.value) }));
   $("scr-next").addEventListener("click", async () => {
     screenBusy = true;

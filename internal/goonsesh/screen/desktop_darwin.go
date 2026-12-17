@@ -14,11 +14,11 @@ package screen
 // The photos as the Mac's background, drawn by this app (2026-12-01): one borderless window per
 // screen just below the desktop icons, on every Space, letting every click through. The real
 // background stays the member's: no restart of WallpaperAgent (which showed grey for a moment at
-// every change), every screen alike (NSWorkspace put the picture of a second screen with its own
+// every change), on each screen (NSWorkspace put the picture of a second screen with its own
 // Spaces on the wrong Space), and nothing of it on the lock screen or after the app quits.
 
 static NSMutableDictionary<NSNumber *, NSWindow *> *gsWindows;
-static id gsImage;          // CGImageRef of the photo shown
+static NSArray *gsImages; // CGImageRef per screen, or one shared photo
 static id gsScreensObserver;
 
 static void gsOnMainThread(void (^work)(void)) {
@@ -58,6 +58,7 @@ static NSWindow *gsMakeWindow(NSScreen *screen) {
 static void gsLayout(BOOL fade) {
 	if (gsWindows == nil) gsWindows = [NSMutableDictionary dictionary];
 	NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+	NSUInteger index = 0;
 	for (NSScreen *screen in NSScreen.screens) {
 		NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
 		if (number == nil) continue;
@@ -79,7 +80,7 @@ static void gsLayout(BOOL fade) {
 			[layer addAnimation:transition forKey:@"photo"];
 		}
 		layer.contentsScale = screen.backingScaleFactor;
-		layer.contents = gsImage;
+		layer.contents = gsImages[index++ % gsImages.count];
 		[window orderFrontRegardless];
 	}
 	for (NSNumber *number in gsWindows.allKeys) {
@@ -90,28 +91,34 @@ static void gsLayout(BOOL fade) {
 	}
 }
 
-// Shows the picture at path on every screen. NULL on success, else the reason (free it).
-static char *gsDesktopShow(const char *path) {
+// Shows one shared picture or a picture per screen. NULL on success, else the reason (free it).
+static char *gsDesktopShow(const char *paths) {
 	__block char *failure = NULL;
 	@autoreleasepool {
-		NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-		CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
-		CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
-		if (source) CFRelease(source);
-		if (image == NULL) return strdup("could not read the photo");
-		id decoded = CFBridgingRelease(image);
+		NSData *json = [NSData dataWithBytes:paths length:strlen(paths)];
+		NSArray *files = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+		if (!files.count) return strdup("no photos");
+		NSMutableArray *photos = [NSMutableArray array];
+		for (NSString *path in files) {
+			NSURL *url = [NSURL fileURLWithPath:path];
+			CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+			CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+			if (source) CFRelease(source);
+			if (image == NULL) return strdup("could not read the photo");
+			[photos addObject:CFBridgingRelease(image)];
+		}
 		gsOnMainThread(^{
 			if (NSApp == nil) {
 				failure = strdup("no app");
 				return;
 			}
-			gsImage = decoded;
+			gsImages = photos;
 			if (gsScreensObserver == nil) {
 				gsScreensObserver = [NSNotificationCenter.defaultCenter
 					addObserverForName:NSApplicationDidChangeScreenParametersNotification
 					            object:nil
 					             queue:NSOperationQueue.mainQueue
-					        usingBlock:^(NSNotification *note) { if (gsImage) gsLayout(NO); }];
+					        usingBlock:^(NSNotification *note) { if (gsImages) gsLayout(NO); }];
 			}
 			gsLayout(YES);
 		});
@@ -124,7 +131,7 @@ static void gsDesktopHide(void) {
 	gsOnMainThread(^{
 		for (NSWindow *window in gsWindows.allValues) [window close];
 		[gsWindows removeAllObjects];
-		gsImage = nil;
+		gsImages = nil;
 		if (gsScreensObserver) {
 			[NSNotificationCenter.defaultCenter removeObserver:gsScreensObserver];
 			gsScreensObserver = nil;
@@ -144,13 +151,23 @@ static int gsDesktopShowing(void) {
 import "C"
 
 import (
+	"encoding/json"
 	"errors"
 	"unsafe"
 )
 
 // showOverlay puts the picture on every screen in this app's own background windows.
 func showOverlay(path string) error {
-	cpath := C.CString(path)
+	return setPerScreen([]string{path})
+}
+func supportsPerScreen() bool { return true }
+
+func setPerScreen(paths []string) error {
+	raw, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	cpath := C.CString(string(raw))
 	defer C.free(unsafe.Pointer(cpath))
 	if failure := C.gsDesktopShow(cpath); failure != nil {
 		defer C.free(unsafe.Pointer(failure))

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stashapp/stash/internal/goonsesh/screen"
 	"github.com/stashapp/stash/pkg/models"
 )
 
@@ -293,5 +295,45 @@ func TestScreenSaverRunShowsNoPhotoTwice(t *testing.T) {
 				t.Fatalf("every %ds, seed %d: %d shows, only %d different", every, seed, shows, distinct)
 			}
 		}
+	}
+}
+
+func TestWallpaperSeparatePreference(t *testing.T) {
+	runner := &goonseshScreenRunner{dataDir: t.TempDir(), settings: goonseshScreenSettings{Wallpaper: true}.normalized()}
+	if runner.settings.PerScreen {
+		t.Fatal("must opt in")
+	}
+	enabled := true
+	if err := runner.apply(goonseshScreenInput{PerScreen: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(runner.settingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved goonseshScreenSettings
+	if err := json.Unmarshal(raw, &saved); err != nil || !saved.PerScreen || !saved.Wallpaper || !runner.wallpaperDue {
+		t.Fatalf("saved %s", raw)
+	}
+}
+
+func TestWallpaperDifferentPhotos(t *testing.T) {
+	displays := []screen.Display{{Size: screen.Size{Width: 1920, Height: 1080}}, {Size: screen.Size{Width: 1080, Height: 1920}}}
+	calls := 0
+	photos, err := wallpaperPhotos(displays, func(size screen.Size) ([]byte, string, error) {
+		calls++
+		if calls > 1 && size != displays[1].Size {
+			t.Fatal("portrait size not used")
+		}
+		id := []string{"a", "a", "b"}[calls-1]
+		return []byte(id), id, nil
+	})
+	if err != nil || len(photos) != 2 || string(photos[0]) == string(photos[1]) {
+		t.Fatalf("photos %v, %v", photos, err)
+	}
+	calls = 0
+	photos, err = wallpaperPhotos(displays, func(screen.Size) ([]byte, string, error) { calls++; return []byte("only"), "1", nil })
+	if err != nil || len(photos) != 2 || calls > 3 {
+		t.Fatal("single-photo fallback")
 	}
 }
