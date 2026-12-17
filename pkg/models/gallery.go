@@ -1,6 +1,8 @@
 package models
 
 type GalleryFilterType struct {
+	// Goonsesh displays a linked scene's name when the gallery has no title.
+	SearchSceneTitle bool `json:"-"`
 	OperatorFilter[GalleryFilterType]
 	ID           *IntCriterionInput    `json:"id"`
 	Title        *StringCriterionInput `json:"title"`

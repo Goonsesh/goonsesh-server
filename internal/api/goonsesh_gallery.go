@@ -402,6 +402,7 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 				return err
 			}
 			filter.ImagesFilter = marked
+			filter.SearchSceneTitle = true
 			var galleries []*models.Gallery
 			var count int
 			if found {

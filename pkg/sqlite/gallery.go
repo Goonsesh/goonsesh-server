@@ -774,6 +774,19 @@ func (qb *GalleryStore) makeQuery(ctx context.Context, galleryFilter *models.Gal
 		// add joins for files and checksum
 		filepathColumn := "folders.path || '" + string(filepath.Separator) + "' || files.basename"
 		searchColumns := []string{"galleries.title", "gallery_folder.path", filepathColumn, "files_fingerprints.fingerprint", "galleries_chapters.title"}
+		if galleryFilter != nil && galleryFilter.SearchSceneTitle {
+			// Match the fallback shown by goonseshGalleryTitle before counting and
+			// paging. A scalar subquery keeps multiple scene links from adding rows.
+			searchColumns = append(searchColumns, `CASE WHEN COALESCE(galleries.title, '') = '' THEN (
+				SELECT COALESCE(NULLIF(s.title, ''), f.basename)
+				FROM scenes_galleries sg
+				JOIN scenes s ON s.id = sg.scene_id
+				LEFT JOIN scenes_files sf ON sf.scene_id = s.id AND sf."primary" = 1
+				LEFT JOIN files f ON f.id = sf.file_id
+				WHERE sg.gallery_id = galleries.id
+				ORDER BY s.id LIMIT 1
+			) END`)
+		}
 		query.parseQueryString(searchColumns, *q)
 	}
 

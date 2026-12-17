@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"testing"
@@ -71,5 +73,35 @@ func TestAnAlbumIsFoundByItsVideosNames(t *testing.T) {
 	// Without names nothing changes: every album.
 	if n, err := goonseshCountScreenPhotos(ctx, lib.repo, url.Values{"orientation": {"landscape"}, "quality": {"any"}}); err != nil || n != 3 {
 		t.Fatalf("all screen photos: %d %v, want 3", n, err)
+	}
+}
+
+func TestGallerySearchUsesDisplayedTitle(t *testing.T) {
+	lib := newCoverLibrary(t)
+	scene := lib.scene(0)
+	inherited := lib.gallery(scene)
+	own := lib.gallery(scene)
+	file := lib.gallery(lib.scene(0))
+	for _, id := range []int{inherited, own, file} {
+		lib.photos(id, [2]int{1600, 900})
+	}
+	lib.write(func(ctx context.Context) error {
+		if _, err := lib.repo.Scene.UpdatePartial(ctx, scene, models.ScenePartial{Title: models.NewOptionalString("Car Wash")}); err != nil {
+			return err
+		}
+		_, err := lib.repo.Gallery.UpdatePartial(ctx, own, models.GalleryPartial{Title: models.NewOptionalString("Holiday")})
+		return err
+	})
+	for q, want := range map[string]int{"car wash": inherited, "holiday": own, "video2": file} {
+		req := httptest.NewRequest("GET", "/goonsesh/api/galleries?per_page=1&q="+url.QueryEscape(q), nil)
+		w := httptest.NewRecorder()
+		goonseshAlbums(lib.repo).ServeHTTP(w, req)
+		var body struct {
+			Galleries []goonseshAlbum
+			Total     int
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Total != 1 || len(body.Galleries) != 1 || body.Galleries[0].ID != want {
+			t.Errorf("search %q, want album %d: %s", q, want, w.Body.String())
+		}
 	}
 }
