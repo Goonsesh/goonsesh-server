@@ -28,3 +28,17 @@ func TestGoonseshGenerationChoices(t *testing.T) {
 		t.Fatal("global preference takes precedence")
 	}
 }
+
+func TestGoonseshStashTaskFormats(t *testing.T) {
+	cfg := InitializeEmpty()
+	cfg.SetInterface(DefaultScanSettings, ScanMetadataOptions{ScanGenerateCovers: true})
+	scan, gen := cfg.GoonseshScanOptions()
+	if scan.ScanGenerateThumbnails || gen.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
+		t.Fatal("typed defaults ignored")
+	}
+	cfg.SetInterface(DefaultScanSettings, map[string]any{"scangeneratethumbnails": false})
+	scan, gen = cfg.GoonseshScanOptions()
+	if scan.ScanGenerateThumbnails || gen.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
+		t.Fatal("saved task ignored")
+	}
+}

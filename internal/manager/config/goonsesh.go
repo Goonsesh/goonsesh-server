@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Goonsesh Server keeps its OWN data folder and port. It never reads a Stash install's config by
@@ -59,17 +61,35 @@ func GoonseshDefaultConfigFile() string {
 func (i *Config) GoonseshScanOptions() (scan, generate ScanMetadataOptions) {
 	i.RLock()
 	defer i.RUnlock()
-	read := func(key, legacy string) (bool, bool) {
-		for _, path := range []string{UI + ".taskDefaults." + key, legacy} {
-			if v, ok := i.forKey(path).Get(path).(bool); ok {
-				return v, true
+	// A legacy task is a typed struct immediately after saving it, and
+	// a map with lower-case YAML keys after a restart.
+	task := func(legacy, key string) map[string]bool {
+		values := map[string]bool{}
+		for _, path := range []string{legacy, UI + ".taskDefaults." + key} {
+			value := i.forKey(path).Get(path)
+			if value == nil {
+				continue
+			}
+			fields, ok := value.(map[string]any)
+			if !ok {
+				raw, err := json.Marshal(value)
+				if err != nil || json.Unmarshal(raw, &fields) != nil {
+					continue
+				}
+			}
+			for k, v := range fields {
+				if flag, ok := v.(bool); ok {
+					values[strings.ToLower(k)] = flag
+				}
 			}
 		}
-		return false, false
+		return values
 	}
+	scans := task(DefaultScanSettings, "scan")
+	generates := task(DefaultGenerateSettings, "generate")
 	pair := func(scanKey, genKey string, fallback bool) (bool, bool) {
-		a, hasScan := read("scan."+scanKey, DefaultScanSettings+"."+scanKey)
-		b, hasGen := read("generate."+genKey, DefaultGenerateSettings+"."+genKey)
+		a, hasScan := scans[strings.ToLower(scanKey)]
+		b, hasGen := generates[strings.ToLower(genKey)]
 		if !hasScan && !hasGen {
 			return fallback, fallback
 		}
