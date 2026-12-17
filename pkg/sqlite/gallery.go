@@ -731,6 +731,18 @@ func (qb *GalleryStore) All(ctx context.Context) ([]*models.Gallery, error) {
 	return qb.getMany(ctx, qb.selectDataset())
 }
 
+// Fallback for the title shown on Goonsesh album cards. Sorting and
+// searching must use it before paging, just like a gallery's own title.
+const linkedGalleryTitle = `CASE WHEN COALESCE(galleries.title, '') = '' THEN (
+	SELECT COALESCE(NULLIF(s.title, ''), f.basename)
+	FROM scenes_galleries sg
+	JOIN scenes s ON s.id = sg.scene_id
+	LEFT JOIN scenes_files sf ON sf.scene_id = s.id AND sf."primary" = 1
+	LEFT JOIN files f ON f.id = sf.file_id
+	WHERE sg.gallery_id = galleries.id
+	ORDER BY s.id LIMIT 1
+) END`
+
 func (qb *GalleryStore) makeQuery(ctx context.Context, galleryFilter *models.GalleryFilterType, findFilter *models.FindFilterType) (*queryBuilder, error) {
 	if galleryFilter == nil {
 		galleryFilter = &models.GalleryFilterType{}
@@ -774,18 +786,10 @@ func (qb *GalleryStore) makeQuery(ctx context.Context, galleryFilter *models.Gal
 		// add joins for files and checksum
 		filepathColumn := "folders.path || '" + string(filepath.Separator) + "' || files.basename"
 		searchColumns := []string{"galleries.title", "gallery_folder.path", filepathColumn, "files_fingerprints.fingerprint", "galleries_chapters.title"}
-		if galleryFilter != nil && galleryFilter.SearchSceneTitle {
+		if galleryFilter.SearchSceneTitle {
 			// Match the fallback shown by goonseshGalleryTitle before counting and
 			// paging. A scalar subquery keeps multiple scene links from adding rows.
-			searchColumns = append(searchColumns, `CASE WHEN COALESCE(galleries.title, '') = '' THEN (
-				SELECT COALESCE(NULLIF(s.title, ''), f.basename)
-				FROM scenes_galleries sg
-				JOIN scenes s ON s.id = sg.scene_id
-				LEFT JOIN scenes_files sf ON sf.scene_id = s.id AND sf."primary" = 1
-				LEFT JOIN files f ON f.id = sf.file_id
-				WHERE sg.gallery_id = galleries.id
-				ORDER BY s.id LIMIT 1
-			) END`)
+			searchColumns = append(searchColumns, linkedGalleryTitle)
 		}
 		query.parseQueryString(searchColumns, *q)
 	}
@@ -798,7 +802,7 @@ func (qb *GalleryStore) makeQuery(ctx context.Context, galleryFilter *models.Gal
 		return nil, err
 	}
 
-	if err := qb.setGallerySort(&query, findFilter); err != nil {
+	if err := qb.setGallerySort(&query, findFilter, galleryFilter.SearchSceneTitle); err != nil {
 		return nil, err
 	}
 	query.sortAndPagination += getPagination(findFilter)
@@ -851,7 +855,7 @@ var gallerySortOptions = sortOptions{
 	"updated_at",
 }
 
-func (qb *GalleryStore) setGallerySort(query *queryBuilder, findFilter *models.FindFilterType) error {
+func (qb *GalleryStore) setGallerySort(query *queryBuilder, findFilter *models.FindFilterType, useSceneTitle bool) error {
 	if findFilter == nil || findFilter.Sort == nil || *findFilter.Sort == "" {
 		return nil
 	}
@@ -944,7 +948,11 @@ func (qb *GalleryStore) setGallerySort(query *queryBuilder, findFilter *models.F
 	case "title":
 		addFileTable()
 		addFolderTable()
-		query.sortAndPagination += " ORDER BY COALESCE(galleries.title, files.basename, basename(COALESCE(folders.path, ''))) COLLATE NATURAL_CI " + direction + ", file_folder.path COLLATE NATURAL_CI " + direction
+		title := "galleries.title"
+		if useSceneTitle {
+			title = "NULLIF(galleries.title, ''), " + linkedGalleryTitle
+		}
+		query.sortAndPagination += " ORDER BY COALESCE(" + title + ", files.basename, basename(COALESCE(folders.path, ''))) COLLATE NATURAL_CI " + direction + ", file_folder.path COLLATE NATURAL_CI " + direction
 	default:
 		query.sortAndPagination += getSort(sort, direction, "galleries")
 	}

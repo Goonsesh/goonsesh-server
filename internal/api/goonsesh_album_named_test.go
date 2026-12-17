@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stashapp/stash/pkg/models"
 )
@@ -102,6 +103,62 @@ func TestGallerySearchUsesDisplayedTitle(t *testing.T) {
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Total != 1 || len(body.Galleries) != 1 || body.Galleries[0].ID != want {
 			t.Errorf("search %q, want album %d: %s", q, want, w.Body.String())
+		}
+	}
+}
+
+func TestGalleryCardCreditsAndOrder(t *testing.T) {
+	lib := newCoverLibrary(t)
+	scene := lib.scene(0)
+	first := lib.gallery(scene)
+	second := lib.gallery(scene)
+	for _, id := range []int{first, second} {
+		lib.photos(id, [2]int{1600, 900})
+	}
+	lib.write(func(ctx context.Context) error {
+		for _, id := range []int{first, second} {
+			_, err := lib.repo.Gallery.UpdatePartial(ctx, id, models.GalleryPartial{
+				CreatedAt: models.NewOptionalTime(time.Unix(1700000000, 0)),
+			})
+			if err != nil {
+				return err
+			}
+		}
+		performer := &models.Performer{Name: "Jane"}
+		if err := lib.repo.Performer.Create(ctx, &models.CreatePerformerInput{Performer: performer}); err != nil {
+			return err
+		}
+		studio := &models.Studio{Name: "Studio One"}
+		if err := lib.repo.Studio.Create(ctx, &models.CreateStudioInput{Studio: studio}); err != nil {
+			return err
+		}
+		if _, err := lib.repo.Scene.UpdatePartial(ctx, scene, models.ScenePartial{
+			Title:        models.NewOptionalString("Zulu"),
+			StudioID:     models.NewOptionalInt(studio.ID),
+			PerformerIDs: &models.UpdateIDs{IDs: []int{performer.ID}, Mode: models.RelationshipUpdateModeSet},
+		}); err != nil {
+			return err
+		}
+		other := &models.Performer{Name: "Sam"}
+		if err := lib.repo.Performer.Create(ctx, &models.CreatePerformerInput{Performer: other}); err != nil {
+			return err
+		}
+		_, err := lib.repo.Gallery.UpdatePartial(ctx, second, models.GalleryPartial{
+			Title:        models.NewOptionalString("Alpha"),
+			PerformerIDs: &models.UpdateIDs{IDs: []int{other.ID}, Mode: models.RelationshipUpdateModeSet},
+		})
+		return err
+	})
+	w := httptest.NewRecorder()
+	goonseshAlbums(lib.repo).ServeHTTP(w, httptest.NewRequest("GET", "/goonsesh/api/galleries?sort=title", nil))
+	var body struct{ Galleries []goonseshAlbum }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || len(body.Galleries) != 2 {
+		t.Fatalf("albums: %s", w.Body.String())
+	}
+	for i, name := range []string{"Sam", "Jane"} {
+		card := body.Galleries[i]
+		if len(card.Cast) != 1 || card.Cast[0].Name != name || card.Cast[0].ID == 0 || card.Studio == nil || card.Studio.Name != "Studio One" || card.AddedAtMs != 1700000000000 {
+			t.Errorf("card %d: %+v", i, card)
 		}
 	}
 }

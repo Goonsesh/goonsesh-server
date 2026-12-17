@@ -239,16 +239,60 @@ func goonseshSceneGalleries(ctx context.Context, repo models.Repository, scene *
 
 // goonseshAlbum is one photo album in the overview: what its card shows.
 type goonseshAlbum struct {
-	ID         int          `json:"id"`
-	Title      string       `json:"title"`
-	Date       string       `json:"date,omitempty"`
-	Studio     *goonseshRef `json:"studio,omitempty"`
-	ImageCount int          `json:"imageCount"`
-	ClipCount  int          `json:"clipCount,omitempty"`  // of ImageCount, how many are clips
-	CoverImage int          `json:"coverImage,omitempty"` // the first picture, for the card
+	AddedAtMs    int64         `json:"addedAtMs"`
+	Cast         []goonseshRef `json:"cast"`
+	ParentStudio *goonseshRef  `json:"parentStudio,omitempty"`
+	ID           int           `json:"id"`
+	Title        string        `json:"title"`
+	Date         string        `json:"date,omitempty"`
+	Studio       *goonseshRef  `json:"studio,omitempty"`
+	ImageCount   int           `json:"imageCount"`
+	ClipCount    int           `json:"clipCount,omitempty"`  // of ImageCount, how many are clips
+	CoverImage   int           `json:"coverImage,omitempty"` // the first picture, for the card
 	// Up to goonseshAlbumPreviewSize pictures from across the album, the cover first: the card's
 	// slideshow.
 	PreviewImages []int `json:"previewImages,omitempty"`
+}
+
+// The same linked scene that supplies an untitled album's name may also
+// be the only source of its credits (goonseshAlbumNamed matches both).
+func goonseshAlbumCard(ctx context.Context, repo models.Repository, g *models.Gallery) goonseshAlbum {
+	album := goonseshAlbum{ID: g.ID, Cast: []goonseshRef{}}
+	if !g.CreatedAt.IsZero() {
+		album.AddedAtMs = g.CreatedAt.UnixMilli()
+	}
+	if g.Date != nil {
+		album.Date = g.Date.String()
+	}
+	studioID := g.StudioID
+	performers, _ := repo.Performer.FindByGalleryID(ctx, g.ID)
+	var scene *models.Scene
+	if g.Title == "" || studioID == nil || len(performers) == 0 {
+		if scenes, err := repo.Scene.FindByGalleryID(ctx, g.ID); err == nil && len(scenes) > 0 {
+			scene = scenes[0]
+			if studioID == nil {
+				studioID = scene.StudioID
+			}
+			if len(performers) == 0 {
+				performers, _ = repo.Performer.FindBySceneID(ctx, scene.ID)
+			}
+		}
+	}
+	album.Title = goonseshGalleryTitle(ctx, repo, g, scene)
+	for _, person := range performers {
+		if person != nil {
+			album.Cast = append(album.Cast, goonseshRef{ID: person.ID, Name: person.Name})
+		}
+	}
+	if studioID != nil {
+		if st, err := repo.Studio.Find(ctx, *studioID); err == nil && st != nil {
+			album.Studio = &goonseshRef{ID: st.ID, Name: st.Name}
+			if parent := goonseshParentStudio(ctx, repo, st); parent != nil {
+				album.ParentStudio = &goonseshRef{ID: parent.ID, Name: parent.Name}
+			}
+		}
+	}
+	return album
 }
 
 const goonseshAlbumPreviewSize = 5
@@ -418,15 +462,7 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 				if g == nil {
 					continue
 				}
-				album := goonseshAlbum{ID: g.ID, Title: goonseshGalleryTitle(ctx, repo, g, nil)}
-				if g.Date != nil {
-					album.Date = g.Date.String()
-				}
-				if g.StudioID != nil {
-					if st, err := repo.Studio.Find(ctx, *g.StudioID); err == nil && st != nil {
-						album.Studio = &goonseshRef{ID: st.ID, Name: st.Name}
-					}
-				}
+				album := goonseshAlbumCard(ctx, repo, g)
 				if preview, n := goonseshAlbumPreview(ctx, repo, g.ID); len(preview) > 0 {
 					album.ImageCount, album.CoverImage, album.PreviewImages = n, preview[0], preview
 					album.ClipCount = goonseshGalleryClipCount(ctx, repo, g.ID)
