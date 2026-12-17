@@ -209,10 +209,19 @@ func goonseshSceneFiles(ctx context.Context, repo models.Repository, filter *mod
 // goonseshGenerate is the pipeline's generate step: covers, previews, the scrubber's sprites and
 // fingerprints for every video — except the ones that could not be read lately — and thumbnails
 // for the photos.
-func goonseshGenerate(ctx context.Context, b *goonseshTaskBoard, mgr *manager.Manager) {
+func goonseshGenerate(ctx context.Context, b *goonseshTaskBoard, mgr *manager.Manager, opts config.ScanMetadataOptions) {
 	repo := mgr.Repository
 	store := goonseshUnreadables
-	everything := manager.GenerateMetadataInput{Covers: true, Previews: true, Sprites: true, Phashes: true, ImageThumbnails: true}
+	videos := manager.GenerateMetadataInput{Covers: opts.ScanGenerateCovers, Previews: opts.ScanGeneratePreviews, Sprites: opts.ScanGenerateSprites, Phashes: opts.ScanGeneratePhashes, ImagePreviews: opts.ScanGenerateImagePreviews}
+	photos := manager.GenerateMetadataInput{ImageThumbnails: opts.ScanGenerateThumbnails, ClipPreviews: opts.ScanGenerateClipPreviews, ImagePhashes: opts.ScanGenerateImagePhashes}
+	hasVideos := videos.Covers || videos.Previews || videos.Sprites || videos.Phashes || videos.ImagePreviews
+	hasPhotos := photos.ImageThumbnails || photos.ImagePhashes || photos.ClipPreviews
+	if !hasVideos {
+		if hasPhotos {
+			b.runStep(mgr, "generate", "Preparing photos", func() (int, error) { return mgr.Generate(ctx, photos) })
+		}
+		return
+	}
 
 	files, err := goonseshSceneFiles(ctx, repo, nil)
 	if err != nil {
@@ -236,22 +245,24 @@ func goonseshGenerate(ctx context.Context, b *goonseshTaskBoard, mgr *manager.Ma
 	var ok bool
 	if len(skipped) == 0 {
 		// Nothing to leave out: one run over everything, as Stash does it.
-		ok = b.runStep(mgr, "generate", "Making covers, previews and fingerprints", func() (int, error) {
-			return mgr.Generate(ctx, everything)
+		ok = b.runStep(mgr, "generate", "Preparing videos and photos", func() (int, error) {
+			videos.ImageThumbnails, videos.ClipPreviews, videos.ImagePhashes = photos.ImageThumbnails, photos.ClipPreviews, photos.ImagePhashes
+			return mgr.Generate(ctx, videos)
 		})
 	} else {
 		sort.Strings(skipped)
 		logger.Infof("[goonsesh] generate: leaving out %d video(s) that could not be read lately: %s", len(skipped), strings.Join(skipped[:min(len(skipped), 5)], ", "))
-		ok = b.runStep(mgr, "generate", "Making covers, previews and fingerprints", func() (int, error) {
-			return mgr.Generate(ctx, manager.GenerateMetadataInput{Covers: true, Previews: true, Sprites: true, Phashes: true, SceneIDs: ids})
-		})
-		// Named videos leave the photos out: their thumbnails get a run of their own.
-		b.runStep(mgr, "generate", "Making photo thumbnails", func() (int, error) {
-			return mgr.Generate(ctx, manager.GenerateMetadataInput{ImageThumbnails: true})
-		})
+		// Empty IDs mean *every* video to Stash.
+		if len(ids) > 0 {
+			videos.SceneIDs = ids
+			ok = b.runStep(mgr, "generate", "Preparing videos", func() (int, error) { return mgr.Generate(ctx, videos) })
+		}
+		if hasPhotos {
+			b.runStep(mgr, "generate", "Preparing photos", func() (int, error) { return mgr.Generate(ctx, photos) })
+		}
 	}
 	// Only a run that went through says anything: one that was stopped left videos undone, not unreadable.
-	if !ok || files == nil {
+	if !videos.Phashes || !ok || files == nil {
 		return
 	}
 	missing := "phash"

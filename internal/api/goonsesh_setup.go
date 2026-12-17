@@ -837,7 +837,8 @@ func afterGoonseshSetup(mgr *manager.Manager, install *goonsesh.StashInstall) {
 		time.Sleep(time.Second)
 	}
 	input := manager.ScanMetadataInput{}
-	input.ScanGenerateCovers = true
+	scan, _ := mgr.Config.GoonseshScanOptions()
+	input.ScanGenerateCovers = scan.ScanGenerateCovers
 	id, err := mgr.Scan(ctx, input)
 	if err != nil {
 		logger.Errorf("[goonsesh] scan: %v", err)
@@ -856,6 +857,10 @@ func afterGoonseshSetup(mgr *manager.Manager, install *goonsesh.StashInstall) {
 // newest — the first page on goonsesh.com was grey cards, 2026-10-24). One frame per scene, and only
 // for the scenes missing one, so it is quick and cheap to run at every start.
 func generateMissingCovers(ctx context.Context, mgr *manager.Manager) {
+	_, generate := mgr.Config.GoonseshScanOptions()
+	if !generate.ScanGenerateCovers {
+		return
+	}
 	missing, all := "cover", models.PerPageAll
 	var ids []string
 	if err := txn.WithReadTxn(ctx, mgr.Repository.TxnManager, func(ctx context.Context) error {

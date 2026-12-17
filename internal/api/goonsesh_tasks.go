@@ -25,7 +25,7 @@ import (
 )
 
 // What keeps the library current by itself, and what goonsesh.com's "Your computer" page shows of it
-// (2026-10-26: fewer settings than Stash, "always generate everything sensible"):
+// (the saved Stash settings take precedence over automatic generation defaults):
 //
 //   - ONE pipeline: scan the library folders → generate what is missing (covers, the hover's video
 //     previews, the scrubber's sprites, phash fingerprints; gallery thumbnails) → clean the files that
@@ -519,14 +519,9 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 	if !whole {
 		description = "Looking for new videos in " + strings.Join(goonseshFolderNames(paths), ", ")
 	}
+	scan, generate := mgr.Config.GoonseshScanOptions()
 	scanned := b.runStep(mgr, "scan", description, func() (int, error) {
-		input := manager.ScanMetadataInput{Paths: paths}
-		input.ScanGenerateCovers = true
-		input.ScanGeneratePreviews = true
-		input.ScanGenerateSprites = true
-		input.ScanGeneratePhashes = true
-		input.ScanGenerateThumbnails = true
-		return mgr.Scan(ctx, input)
+		return mgr.Scan(ctx, manager.ScanMetadataInput{Paths: paths, ScanMetadataOptions: scan})
 	})
 	if !scanned {
 		return
@@ -544,7 +539,7 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 			return true
 		})
 	}
-	goonseshGenerate(ctx, b, mgr)
+	goonseshGenerate(ctx, b, mgr, generate)
 	// What the metadata files left open: the member's metadata databases, then the names in the
 	// file names (goonsesh_metadata.go). After generate, which makes the fingerprints they are asked by.
 	goonseshLookupStep(ctx, b, mgr, false, false)
@@ -562,7 +557,7 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 		})
 	}
 	// Covers from the videos' photo sets, once the scan's own covers are there to tell them from.
-	if !b.coversFromPhotos() {
+	if !generate.ScanGenerateCovers || !b.coversFromPhotos() {
 		// Switched off by the member: no video gets a cover from its photos.
 	} else if due, err := goonseshCoversDue(ctx, mgr.Repository); err != nil {
 		logger.Warnf("goonsesh: covers from photos: %v", err)

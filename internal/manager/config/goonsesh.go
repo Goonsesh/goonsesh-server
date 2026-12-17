@@ -51,3 +51,46 @@ func (i *Config) GoonseshUsePort(port int) {
 func GoonseshDefaultConfigFile() string {
 	return filepath.Join(GoonseshDataDir(), goonseshConfigName)
 }
+
+// GoonseshScanOptions reads Stash's saved task choices, including explicit
+// false values. The UI saves partial objects. Older installs used defaults.*.
+// If only one task has a choice the other must not silently undo it during
+// the same automatic run. Keep separate choices when both were configured.
+func (i *Config) GoonseshScanOptions() (scan, generate ScanMetadataOptions) {
+	i.RLock()
+	defer i.RUnlock()
+	read := func(key, legacy string) (bool, bool) {
+		for _, path := range []string{UI + ".taskDefaults." + key, legacy} {
+			if v, ok := i.forKey(path).Get(path).(bool); ok {
+				return v, true
+			}
+		}
+		return false, false
+	}
+	pair := func(scanKey, genKey string, fallback bool) (bool, bool) {
+		a, hasScan := read("scan."+scanKey, DefaultScanSettings+"."+scanKey)
+		b, hasGen := read("generate."+genKey, DefaultGenerateSettings+"."+genKey)
+		if !hasScan && !hasGen {
+			return fallback, fallback
+		}
+		if !hasScan {
+			a = b
+		}
+		if !hasGen {
+			b = a
+		}
+		return a, b
+	}
+	scan.ScanGenerateCovers, generate.ScanGenerateCovers = pair("scanGenerateCovers", "covers", true)
+	scan.ScanGeneratePreviews, generate.ScanGeneratePreviews = pair("scanGeneratePreviews", "previews", true)
+	scan.ScanGenerateSprites, generate.ScanGenerateSprites = pair("scanGenerateSprites", "sprites", true)
+	scan.ScanGeneratePhashes, generate.ScanGeneratePhashes = pair("scanGeneratePhashes", "phashes", true)
+	scan.ScanGenerateImagePreviews, generate.ScanGenerateImagePreviews = pair("scanGenerateImagePreviews", "imagePreviews", false)
+	scan.ScanGenerateImagePhashes, generate.ScanGenerateImagePhashes = pair("scanGenerateImagePhashes", "imagePhashes", false)
+	scan.ScanGenerateClipPreviews, generate.ScanGenerateClipPreviews = pair("scanGenerateClipPreviews", "clipPreviews", false)
+	v := i.forKey(WriteImageThumbnails)
+	if !v.Exists(WriteImageThumbnails) || v.Bool(WriteImageThumbnails) {
+		scan.ScanGenerateThumbnails, generate.ScanGenerateThumbnails = pair("scanGenerateThumbnails", "imageThumbnails", true)
+	}
+	return
+}

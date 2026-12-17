@@ -208,3 +208,24 @@ func TestCopyingAFileWhereLinksDoNotWork(t *testing.T) {
 		t.Error("the half-written file was left behind")
 	}
 }
+
+func TestStashImportKeepsGenerationChoices(t *testing.T) {
+	file := writeFakeStash(t, 1)
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString("write_image_thumbnails: false\nui:\n  taskDefaults:\n    scan:\n      scanGenerateSprites: false\n    generate:\n      covers: false\ndefaults:\n  delete_file: true\n  generate_task:\n    phashes: false\n")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	install, err := readStashInstall(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := install.Settings
+	if s["write_image_thumbnails"] != false || s["ui.taskDefaults.scan"].(map[string]any)["scanGenerateSprites"] != false || s["ui.taskDefaults.generate"].(map[string]any)["covers"] != false || s["defaults.generate_task"].(map[string]any)["phashes"] != false || s["defaults"] != nil || s["ui"] != nil {
+		t.Fatal(s)
+	}
+}

@@ -132,6 +132,9 @@ var stashSettingsKept = []string{
 	"exclude", "image_exclude", "video_extensions", "image_extensions", "gallery_extensions",
 	"create_galleries_from_folders", "gallery_cover_regex", "write_image_thumbnails",
 	"create_image_clip_from_videos", "calculate_md5", "video_file_naming_algorithm",
+	"parallel_tasks", "sequential_scanning", "preview_audio", "preview_preset",
+	"preview_segment_duration", "preview_segments", "preview_exclude_start", "preview_exclude_end",
+	"use_custom_sprite_interval", "sprite_interval", "minimum_sprites", "maximum_sprites", "sprite_screenshot_width",
 	"stash_boxes", "scraper_user_agent", "scraper_cert_check", "scraper_cdp_path",
 	"scraper_exclude_tag_patterns", "scrapers", "plugins", "username", "password",
 }
@@ -231,6 +234,23 @@ func readStashInstall(configFile string) (*StashInstall, error) {
 	for _, key := range stashSettingsKept {
 		if value, ok := cfg[key]; ok && value != nil {
 			install.Settings[key] = plainYAML(value)
+		}
+	}
+	// Only task defaults, never unrelated UI state or destructive task defaults.
+	for _, path := range []string{"ui.taskDefaults.scan", "ui.taskDefaults.generate", "defaults.scan_task", "defaults.generate_task"} {
+		var value any = cfg
+		for _, key := range strings.Split(path, ".") {
+			switch m := value.(type) {
+			case map[string]any:
+				value = m[key]
+			case map[any]any:
+				value = m[key]
+			default:
+				value = nil
+			}
+		}
+		if task, ok := value.(map[any]any); ok {
+			install.Settings[path] = plainYAML(task)
 		}
 	}
 	if list, ok := cfg["stash"].([]interface{}); ok {

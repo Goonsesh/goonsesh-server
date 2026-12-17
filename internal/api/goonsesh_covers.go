@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
 	"github.com/stashapp/stash/pkg/txn"
@@ -167,7 +168,8 @@ func goonseshCoverLook(ctx context.Context, repo models.Repository, sceneID int)
 // goonseshAutoCover gives one scene its cover from its photos, if that is what it is due. Its own
 // transactions: decoding a photo is too slow to hold the database for.
 func goonseshAutoCover(ctx context.Context, repo models.Repository, sceneID int) error {
-	if !goonseshBoard.coversFromPhotos() {
+	_, generate := config.GetInstance().GoonseshScanOptions()
+	if !generate.ScanGenerateCovers || !goonseshBoard.coversFromPhotos() {
 		return nil
 	}
 	var photoID int
