@@ -156,6 +156,8 @@ func (s *Server) mountGoonseshSessionRoutes(r chi.Router, agent *goonsesh.Agent,
 	r.Get(goonseshPrefix+"/identity", goonseshIdentity(agent))
 	r.Group(func(r chi.Router) {
 		r.Use(goonseshSession(agent))
+		r.Get(goonseshPrefix+"/api/cloud-transfer", cloudTransferHandler(agent, repo))
+		r.Post(goonseshPrefix+"/api/cloud-transfer", cloudTransferHandler(agent, repo))
 		r.Get(goonseshPrefix+"/api/status", goonseshStatus(agent, repo, own))
 		r.Get(goonseshPrefix+"/api/scenes", goonseshScenes(repo))
 		r.Post(goonseshPrefix+"/api/scenes/edit", goonseshScenesEdit(repo))
