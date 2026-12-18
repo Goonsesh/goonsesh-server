@@ -17,6 +17,10 @@ import (
 func TestCloudFiles(t *testing.T) {
 	data := bytes.Repeat([]byte("test media bytes"), 10000)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Referer() != "https://goonsesh.com" {
+			w.WriteHeader(403)
+			return
+		}
 		http.ServeContent(w, r, "test.mp4", time.Time{}, bytes.NewReader(data))
 	}))
 	defer srv.Close()

@@ -160,6 +160,8 @@ func (f cloudFile) copyTo(ctx context.Context, to io.Writer) (string, error) {
 	if err != nil {
 		return "", unavailable
 	}
+	// Match the Referer required by the private CDN for server-side requests.
+	req.Header.Set("Referer", "https://goonsesh.com")
 	res, err := cloudHTTP.Do(req)
 	if err != nil {
 		return "", unavailable
@@ -369,7 +371,7 @@ func (p cloudPlan) check(ctx context.Context, repo models.Repository) error {
 			}
 		}
 		if hashes[digest] == 0 {
-			return errors.New("Some photos are only in the cloud. Download them before removing this gallery.")
+			return errors.New("Some photos are missing from the original gallery. Add them to that gallery and rescan before removing the cloud copy.")
 		}
 		hashes[digest]--
 	}
@@ -391,6 +393,8 @@ func (f cloudFile) matchesVideo(ctx context.Context, local *os.File) bool {
 			return false
 		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+length-1))
+		// Match the Referer required by the private CDN for server-side requests.
+		req.Header.Set("Referer", "https://goonsesh.com")
 		res, err := cloudHTTP.Do(req)
 		if err != nil {
 			return false
