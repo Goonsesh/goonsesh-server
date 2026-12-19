@@ -35,11 +35,48 @@ func (db *Database) MoveTo(ctx context.Context, path string) error {
 		return fmt.Errorf("copying the database: %w", err)
 	}
 
+	if err := db.goOnWith(ctx, path); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("opening the moved database: %w", err)
+	}
+	return nil
+}
+
+// SwitchTo goes on with another database, one this version can use as it is (the library set up
+// again, internal/api/goonsesh_setup_again.go). Whoever asks meanwhile is answered from the old one
+// until the new one is open; there is never a moment without a database, which the server's own
+// background work would not survive.
+func (db *Database) SwitchTo(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	// Looked at through a Database of its own, so nothing here changes before it is known to fit.
+	next := NewDatabase()
+	next.dbPath = path
+	version, err := next.getDatabaseSchemaVersion()
+	if err != nil {
+		return err
+	}
+	if version != appSchemaVersion {
+		return &MismatchedSchemaVersionError{CurrentSchemaVersion: version, RequiredSchemaVersion: appSchemaVersion}
+	}
+	db.lock()
+	defer db.unlock()
+	if err := db.goOnWith(ctx, path); err != nil {
+		return fmt.Errorf("opening %s: %w", path, err)
+	}
+	db.schemaVersion = version
+	return nil
+}
+
+// goOnWith opens the database at path and lets go of the one open now (db locked). When it does not
+// open, the old one stays.
+func (db *Database) goOnWith(ctx context.Context, path string) error {
 	oldPath, oldRead, oldWrite := db.dbPath, db.readDB, db.writeDB
 	db.dbPath = path
-	// The copy comes out in rollback-journal mode, and a read-only connection cannot switch it to
+	// A copy comes out in rollback-journal mode, and a read-only connection cannot switch it to
 	// WAL: the writer opens it first (its connection sets WAL), then the readers.
-	err = db.openWriteDB()
+	err := db.openWriteDB()
 	if err == nil {
 		err = db.writeDB.PingContext(ctx)
 	}
@@ -57,12 +94,15 @@ func (db *Database) MoveTo(ctx context.Context, path string) error {
 			_ = db.writeDB.Close()
 		}
 		db.dbPath, db.readDB, db.writeDB = oldPath, oldRead, oldWrite
-		_ = os.Remove(path)
-		return fmt.Errorf("opening the moved database: %w", err)
+		return err
 	}
-	// From here every new query goes to the copy. Closing the old pools ends the writes that waited
-	// for the held connection with an error, before that connection is handed back.
-	_ = oldWrite.Close()
-	_ = oldRead.Close()
+	// From here every new query goes to the new one. Closing the old pools ends the writes that
+	// still waited with an error.
+	if oldWrite != nil {
+		_ = oldWrite.Close()
+	}
+	if oldRead != nil {
+		_ = oldRead.Close()
+	}
 	return nil
 }

@@ -27,7 +27,8 @@ import (
 
 // StashInstall is what the setup screen shows about an existing Stash.
 type StashInstall struct {
-	// KindStash, or KindServer: a Goonsesh Server folder (serverfolder.go), used where it is.
+	// KindStash, KindServer: a Goonsesh Server folder (serverfolder.go), used where it is, or
+	// KindRemote: a Stash on another computer (stashremote.go).
 	Kind            string        `json:"kind"`
 	ConfigFile      string        `json:"configFile"`
 	Location        string        `json:"location"` // the folder, home shortened to ~, for display
@@ -43,6 +44,8 @@ type StashInstall struct {
 	SchemaVersion uint `json:"-"`
 	// What the Stash config says beyond its folders and is kept (stashSettingsKept).
 	Settings map[string]interface{} `json:"-"`
+	// KindRemote: where it is asked.
+	Remote *RemoteStash `json:"-"`
 }
 
 type StashFolder struct {
