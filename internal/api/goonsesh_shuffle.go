@@ -43,16 +43,31 @@ func shuffleGalleryPhotos(ctx context.Context, repo models.Repository, galleries
 	if len(keys) == 0 {
 		return out, nil
 	}
-	if marked == nil {
-		marked = &models.ImageFilterType{}
+	var ids []int
+	if store, ok := repo.Image.(interface {
+		GalleryPhotoIDs(context.Context, []int) ([]int, error)
+	}); ok && marked == nil {
+		galleryIDs := make([]int, 0, len(albums))
+		for id := range albums {
+			galleryIDs = append(galleryIDs, id)
+		}
+		var err error
+		ids, err = store.GalleryPhotoIDs(ctx, galleryIDs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if marked == nil {
+			marked = &models.ImageFilterType{}
+		}
+		marked.Galleries = &models.MultiCriterionInput{Value: keys, Modifier: models.CriterionModifierIncludes}
+		all, column := -1, "id"
+		result, err := repo.Image.Query(ctx, models.ImageQueryOptions{QueryOptions: models.QueryOptions{FindFilter: &models.FindFilterType{PerPage: &all, Sort: &column}}, ImageFilter: marked})
+		if err != nil {
+			return nil, err
+		}
+		ids = result.IDs
 	}
-	marked.Galleries = &models.MultiCriterionInput{Value: keys, Modifier: models.CriterionModifierIncludes}
-	all, column := -1, "id"
-	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{QueryOptions: models.QueryOptions{FindFilter: &models.FindFilterType{PerPage: &all, Sort: &column}}, ImageFilter: marked})
-	if err != nil {
-		return nil, err
-	}
-	ids := result.IDs
 	out.Total = len(ids)
 	if len(ids) == 0 || page-1 > (len(ids)-1)/size {
 		return out, nil
