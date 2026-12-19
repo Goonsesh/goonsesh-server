@@ -1189,3 +1189,30 @@ func (qb *ImageStore) UpdateTags(ctx context.Context, imageID int, tagIDs []int)
 func (qb *ImageStore) GetURLs(ctx context.Context, imageID int) ([]string, error) {
 	return imagesURLsTableMgr.get(ctx, imageID)
 }
+
+// GalleryPhotoIDs reads just the membership index, avoiding full image
+// search joins and file sorting for an entire library.
+func (qb *ImageStore) GalleryPhotoIDs(ctx context.Context, galleries []int) ([]int, error) {
+	if len(galleries) == 0 {
+		return nil, nil
+	}
+	join := galleriesImagesJoinTable
+	q, args, err := dialect.Select(join.Col(imageIDColumn)).Distinct().From(join).Where(join.Col("gallery_id").In(galleries)).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := dbWrapper.QueryxContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

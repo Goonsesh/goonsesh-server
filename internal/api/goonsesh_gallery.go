@@ -424,6 +424,13 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 			column = "random_" + strconv.FormatUint(seed, 10)
 		}
 		find := &models.FindFilterType{Page: &page, PerPage: &perPage, Sort: &column, Direction: &direction}
+		shuffle := query.Get("shuffle_photos") == "1"
+		var photos *photoShuffle
+		if shuffle {
+			first, all := 1, -1
+			column = "id"
+			find.Page, find.PerPage = &first, &all
+		}
 		if q := strings.TrimSpace(query.Get("q")); q != "" {
 			find.Q = &q
 		}
@@ -460,6 +467,10 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 			if err != nil {
 				return err
 			}
+			if shuffle {
+				photos, err = shuffleGalleryPhotos(ctx, repo, galleries, marked, query, page, perPage)
+				return err
+			}
 			total = count
 			for _, g := range galleries {
 				if g == nil {
@@ -477,6 +488,10 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 		})
 		if err != nil {
 			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if photos != nil {
+			writeGoonseshJSON(w, http.StatusOK, photos)
 			return
 		}
 		body := map[string]any{"galleries": out, "total": total, "page": page, "perPage": perPage}
@@ -535,7 +550,7 @@ func goonseshFoundAlbums(ctx context.Context, repo models.Repository, filter *mo
 	if find.Page != nil {
 		page = *find.Page
 	}
-	if find.PerPage != nil {
+	if find.PerPage != nil && *find.PerPage > 0 {
 		perPage = *find.PerPage
 	}
 	start := min((page-1)*perPage, len(kept))
