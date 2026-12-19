@@ -12,7 +12,7 @@
   const POLL_MS = 2000;
 
   let state = null;
-  let mode = "";            // "" until chosen | "address" (a Stash on another computer) | "stash" | "fresh"
+  let mode = "";            // "" (the first question) | "have" (which library) | "address" (a Stash on another computer) | "stash" | "fresh"
   let chosen = false;       // back to the choice by hand: a found Stash is not offered again by itself
   let folders = [];         // chosen folders (fresh mode)
   let browsing = "";        // folder picker: current path
@@ -238,15 +238,23 @@
     // A Stash that was found is offered at once. Without one the member is asked first: the way to
     // bring a library over was a small link under the folder list, and nobody saw it.
     if (!mode && stash && !chosen && !redo) mode = "stash";
+    // Signed in before there is a library: that was for another computer's, so back to that list.
+    if (!mode && !chosen && !redo && state.connected) mode = "have";
     const locating = !$("browser").hidden;
 
     // Another computer of the member keeps a library: this one may use it instead of its own.
     const others = state.otherLibraries || [];
-    $("other-offer").hidden = others.length === 0 || mode === "fresh" || mode === "address" || locating || redo;
     // Not signed in yet: which other computers there are is goonsesh's to say.
-    $("other-signin").hidden = state.connected || mode !== "" || locating || redo;
-    renderOtherLibraries(others);
+    $("other-signin").hidden = redo || others.length > 0;
+    $("other-signin-go").disabled = !!state.connected;
+    text("other-signin-note", state.connected ? "None found on your account." : "Sign in and use its library here too.");
+    renderOtherLibraries(redo ? [] : others);
     $("library-choice").hidden = mode !== "" || locating;
+    $("library-have").hidden = mode !== "have" || locating;
+    text("choice-question", redo ? "Start with folders or bring a library over?" : "Do you already use Stash or Goonsesh Server?");
+    $("choice-note").hidden = redo;
+    text("choose-fresh", redo ? "Choose folders" : "No, start fresh");
+    text("choose-have", redo ? "Bring a library over" : "Yes, bring my library");
     $("address-step").hidden = mode !== "address";
     $("address-actions").hidden = mode !== "address";
     $("address-key-field").hidden = !needsKey;
@@ -284,18 +292,26 @@
     show("library");
   }
 
+  // The member's other computers, each a row of the list in place of the one to sign in with.
   function renderOtherLibraries(others) {
-    const box = $("other-libraries");
+    const place = $("other-signin");
     const key = others.map((o) => `${o.id}:${o.name}`).join("|");
-    if (box.dataset.key === key) return;
-    box.dataset.key = key;
-    box.replaceChildren(...others.map((other) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn btn--secondary";
-      button.textContent = `Use ${other.name}'s library`;
+    if (place.dataset.key === key) return;
+    place.dataset.key = key;
+    place.parentNode.querySelectorAll("[data-other]").forEach((li) => li.remove());
+    place.after(...others.map((other) => {
+      const li = place.cloneNode(true);
+      li.hidden = false;
+      li.removeAttribute("id");
+      li.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+      li.dataset.other = other.id;
+      const label = li.querySelector("span");
+      label.firstChild.textContent = `${other.name}'s library`;
+      label.querySelector("small").textContent = "This computer then keeps no library of its own.";
+      const button = li.querySelector("button");
+      button.disabled = false;
       button.addEventListener("click", () => finish({ mode: "other", libraryOf: other.id }));
-      return button;
+      return li;
     }));
   }
 
@@ -350,7 +366,12 @@
       li.append(span, remove);
       return li;
     }));
-    $("continue").disabled = folders.length === 0;
+    // First a folder, then what goes with it: the big button is the next thing to do.
+    const none = folders.length === 0;
+    $("folders").hidden = none;
+    $("add-folder").hidden = none;
+    $("photos-option").hidden = none;
+    text("continue", none ? "Add a folder" : "Continue");
   }
 
   // ---- where the library's files go ----
@@ -368,7 +389,7 @@
 
   // The setup: the files go to the data folder unless the member picks another place.
   function renderStorageStep(locating, redo) {
-    const choosing = mode === "stash" || mode === "fresh";
+    const choosing = mode === "stash" || (mode === "fresh" && folders.length > 0);
     $("storage-step").hidden = !choosing || redo || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
     // This computer's own choice (chosen here, not on goonsesh.com's connect page): only with a library.
     $("share-step").hidden = !choosing || redo || locating;
@@ -1536,7 +1557,7 @@
     chosen = true;
   }
 
-  // "Yes, on this computer": what Stash left in its usual places, else the member says where.
+  // "Stash on this computer": what Stash left in its usual places, else the member says where.
   $("choose-stash").addEventListener("click", async () => {
     readError();
     const found = await api("stash", {}).catch(() => null);
@@ -1575,6 +1596,12 @@
   }
   $("address-step").addEventListener("submit", askStash);
   $("choose-server").addEventListener("click", () => openPicker("server"));
+  $("choose-have").addEventListener("click", () => {
+    readError();
+    mode = "have";
+    chosen = true;
+    render();
+  });
   $("choose-fresh").addEventListener("click", () => {
     readError();
     mode = "fresh";
@@ -1666,7 +1693,10 @@
     }
     closePicker();
   }
-  $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
+  $("continue").addEventListener("click", () => {
+    if (!folders.length) openPicker("folder");
+    else finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked });
+  });
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
     $("browser").hidden = true; // a folder picker left open
@@ -1691,7 +1721,9 @@
       readError();
       if (mode === "") leaveAgain();
       else {
-        mode = mode === "stash" && state.stash && state.stash.kind === "remote" ? "address" : "";
+        // One step back each: the address, the list of libraries, the first question.
+        const remote = !!state.stash && state.stash.kind === "remote";
+        mode = mode === "address" ? "have" : mode === "stash" && chosen ? (remote ? "address" : "have") : "";
         chosen = true;
       }
     } else if (view === "settings" && settingsPage) {
@@ -1704,11 +1736,6 @@
     render();
   });
   $("other-signin-go").addEventListener("click", () => { wantSignIn = true; render(); });
-  $("other-info").addEventListener("click", (event) => {
-    const open = $("other-note").hidden;
-    $("other-note").hidden = !open;
-    event.currentTarget.setAttribute("aria-expanded", String(open));
-  });
   $("home-stop").addEventListener("click", async () => {
     stopping = true;
     render();

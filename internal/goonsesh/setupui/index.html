@@ -64,13 +64,21 @@
         <p class="notice" id="again-note" hidden></p>
 
         <div id="library-choice" hidden>
-          <p class="text"><strong>Do you already use Stash?</strong><br><span class="dim">Your videos, tags, covers and previews come along. Your Stash stays as it is.</span></p>
+          <p class="text"><strong id="choice-question">Do you already use Stash or Goonsesh Server?</strong><br><span class="dim" id="choice-note">Never heard of them? Just start fresh.</span></p>
           <div class="answers">
-            <button type="button" class="btn btn--primary" id="choose-stash">Yes, on this computer</button>
-            <button type="button" class="btn btn--primary" id="choose-address">Yes, on a NAS or another computer</button>
-            <button type="button" class="btn btn--secondary" id="choose-fresh">No, start with my folders</button>
-            <button type="button" class="btn btn--secondary" id="choose-server">No, I have a Goonsesh Server folder</button>
+            <button type="button" class="btn btn--primary" id="choose-fresh">No, start fresh</button>
+            <button type="button" class="btn btn--secondary" id="choose-have">Yes, bring my library</button>
           </div>
+        </div>
+
+        <div id="library-have" hidden>
+          <p class="text"><strong>Where is your library now?</strong></p>
+          <ul class="rows set-menu">
+            <li><button type="button" class="set-menu__item" id="choose-stash"><span>Stash on this computer<small>Tags, covers and previews come along.</small></span><b aria-hidden="true">›</b></button></li>
+            <li><button type="button" class="set-menu__item" id="choose-address"><span>Stash on a NAS or another computer<small>You type in its address.</small></span><b aria-hidden="true">›</b></button></li>
+            <li id="other-signin"><button type="button" class="set-menu__item" id="other-signin-go"><span>Goonsesh Server on another computer<small id="other-signin-note">Sign in and use its library here too.</small></span><b aria-hidden="true">›</b></button></li>
+            <li><button type="button" class="set-menu__item" id="choose-server"><span>A Goonsesh Server folder<small>From an earlier install or another drive.</small></span><b aria-hidden="true">›</b></button></li>
+          </ul>
         </div>
 
         <form id="address-step" hidden novalidate>
@@ -91,10 +99,10 @@
         </div>
 
         <div id="folders-step" hidden>
-          <p class="text">Where are your videos and photos?</p>
+          <p class="text"><strong>Where are your videos and photos?</strong></p>
           <ul class="rows" id="folders"></ul>
-          <button type="button" class="link link--add" id="add-folder">+ Add a folder</button>
-          <label class="option"><input type="checkbox" id="with-photos" checked> <span>Photos too <small>Folders and zips become galleries.</small></span></label>
+          <button type="button" class="link link--add" id="add-folder">+ Add another folder</button>
+          <label class="option" id="photos-option"><input type="checkbox" id="with-photos" checked> <span>Photos too <small>Folders and zips become galleries.</small></span></label>
         </div>
 
         <ul class="rows rows--pairs storage-step" id="storage-step" hidden>
@@ -125,15 +133,6 @@
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
-        <div class="other-choice" id="other-signin" hidden>
-          <p class="text"><strong>Goonsesh Server on another computer?</strong> <button type="button" class="info" id="other-info" aria-expanded="false" aria-controls="other-note" aria-label="What this means">i</button><br><span class="dim">Use its library on this computer too.</span></p>
-          <p class="text dim info-note" id="other-note" hidden>This computer then keeps no library of its own: it plays that computer's videos, and you can use its photos as your screensaver.</p>
-          <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
-        </div>
-        <div class="other-choice" id="other-offer" hidden>
-          <p class="text"><strong>Or use the library of your other computer</strong><br><span class="dim">This computer then keeps no library of its own and shows that computer's photos on its screen.</span></p>
-          <div class="set-buttons" id="other-libraries"></div>
-        </div>
         <p class="error" id="library-error" hidden></p>
       </div>
       <div class="actions" id="address-actions" hidden>
@@ -144,7 +143,7 @@
         <button type="button" class="btn btn--secondary" id="start-fresh">Start without it</button>
       </div>
       <div class="actions" id="folder-actions" hidden>
-        <button type="button" class="btn btn--primary" id="continue" disabled>Continue</button>
+        <button type="button" class="btn btn--primary" id="continue">Add a folder</button>
         <button type="button" class="btn btn--secondary" id="back-to-stash" hidden>Use my Stash library instead</button>
       </div>
     </section>

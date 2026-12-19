@@ -299,7 +299,6 @@ h2 {
 .actions__pair .btn { flex: 1; }
 
 .link--back { display: block; margin: 0 0 10px; text-decoration: none; }
-.set-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
 #set-error { margin-top: 12px; }
 
 /* A switch: the checkbox itself, drawn as one. */
@@ -336,13 +335,9 @@ h2 {
 .job-row { display: flex; align-items: flex-start; gap: 12px; }
 .job-row .text { flex: 1; min-width: 0; }
 .job-row .btn { flex: none; margin-top: -4px; }
-/* The answers stand right under their question; another computer's library is a way of its own,
-   under a line. */
+/* The first question has two answers, right under it. Which library it is comes after a yes. */
 .answers { display: flex; flex-direction: column; gap: 8px; }
-.other-choice { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.other-choice .text, .other-choice .set-buttons { margin: 0; }
-.other-choice .info-note { font-size: 0.85rem; line-height: 1.45; }
-#stash-moved { margin-bottom: 16px; }
+#stash-moved, #folders-step { margin-bottom: 16px; }
 #locate-stash { display: block; margin-top: 12px; }
 
 /* A small button in its row, on the right: the web app's settings button (Settings.css .setBtn). */
@@ -395,6 +390,7 @@ h2 {
 .set-menu__item small { font-weight: 400; }
 .set-menu__item b { color: var(--faint); font-size: 1.2rem; font-weight: 400; }
 .set-menu__item:hover b { color: var(--accent); }
+.set-menu__item:disabled { opacity: 0.45; cursor: default; }
 .set-page h2:first-child { margin-top: 0; }
 .folder-photos { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 0.8rem; color: var(--dim); cursor: pointer; }
 .md-form { margin: 6px 0 12px; }
