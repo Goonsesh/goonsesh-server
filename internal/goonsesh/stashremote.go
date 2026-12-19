@@ -31,6 +31,10 @@ import (
 // KindRemote: a Stash on another computer, read over the network.
 const KindRemote = "remote"
 
+// RemoteOldestSchema is the oldest Stash read over the network (v0.20, spring 2023): since then a
+// Stash names its covers and pictures by their content, which is how they are fetched.
+const RemoteOldestSchema = 45
+
 // Why an address did not lead to a Stash.
 const (
 	RemoteUnreachable = "unreachable" // nothing answers there
@@ -462,9 +466,7 @@ func (s *RemoteStash) CopyDatabase(ctx context.Context, dest string, progress fu
 		return errors.New("the copy of the library stopped halfway")
 	}
 	// Opened before it counts: a page of text with status 200 is no library.
-	check := &StashInstall{DatabaseFile: part}
-	readDatabaseFacts(check)
-	if check.SchemaVersion == 0 {
+	if DatabaseSchema(part) == 0 {
 		return errors.New("what Stash handed over is not its database")
 	}
 	return os.Rename(part, dest)

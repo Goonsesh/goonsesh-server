@@ -331,6 +331,27 @@ func RemoveDatabase(path string) {
 	}
 }
 
+// SettleDatabase writes what a closed database still has in its log into the file itself, so the one
+// file can be moved.
+func SettleDatabase(path string) error {
+	db, err := sql.Open("sqlite3ex", "file:"+path+"?_busy_timeout=5000")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	_, err = db.Exec("PRAGMA journal_mode = DELETE")
+	return err
+}
+
+// SameFile: both paths lead to one file.
+func SameFile(a, b string) bool {
+	same, err := sameFile(a, b)
+	return err == nil && same
+}
+
 func sameFile(a, b string) (bool, error) {
 	infoA, err := os.Stat(a)
 	if err != nil {

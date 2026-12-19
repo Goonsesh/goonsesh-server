@@ -449,11 +449,22 @@ func goonseshRemoveFolder(w http.ResponseWriter, r *http.Request) {
 	removed := filepath.Clean(found.Path)
 	mgr := manager.GetInstance()
 	go func() {
+		// A scan that runs may be in this very folder: it ends first, and starts again for the
+		// folders that are left.
+		goonseshBoard.mu.Lock()
+		scanning := goonseshBoard.running
+		goonseshBoard.mu.Unlock()
+		if scanning {
+			stopGoonseshLibraryWork(context.Background(), mgr)
+		}
 		goonseshBoard.runStep(mgr, "clean", "Taking "+goonseshFolderName(removed)+" out of your library", func() (int, error) {
 			return mgr.Clean(context.Background(), manager.CleanMetadataInput{Paths: []string{removed}}), nil
 		})
 		// Their smaller copies go with them (goonsesh_lowres.go).
 		goonseshLowRes.kick()
+		if scanning && len(others) > 0 {
+			goonseshBoard.startPipeline(mgr)
+		}
 	}()
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"removed": true, "path": removed})
 }

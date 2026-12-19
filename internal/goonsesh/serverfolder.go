@@ -102,6 +102,25 @@ func readDatabaseFacts(install *StashInstall) {
 	}
 }
 
+// DatabaseSchema is the schema version of a library's database, 0 when it is none.
+func DatabaseSchema(database string) uint {
+	install := &StashInstall{DatabaseFile: database}
+	readDatabaseFacts(install)
+	return install.SchemaVersion
+}
+
+// WritePreviousLibrary notes beside a library that was put aside what its database does not say (its
+// folders, where its pictures and previews are), so it can be chosen again like any Goonsesh Server
+// folder.
+func WritePreviousLibrary(dir string, settings map[string]any) error {
+	raw, err := yaml.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	header := []byte("# The library this Goonsesh Server had before it was set up again. Choose this folder in the\n# setup to use it again.\n")
+	return os.WriteFile(filepath.Join(dir, LibraryFileName), append(header, raw...), 0o644)
+}
+
 // libraryRootsIn: the library folders a database knows: its folders without a parent (a scan gives
 // every folder under a library folder its parent, the library folder none), zips' insides aside.
 func libraryRootsIn(database string) []StashFolder {

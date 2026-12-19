@@ -24,7 +24,6 @@ import (
 	"github.com/stashapp/stash/internal/goonsesh/setupui"
 	"github.com/stashapp/stash/internal/manager"
 	"github.com/stashapp/stash/internal/manager/config"
-	"github.com/stashapp/stash/internal/manager/task"
 	"github.com/stashapp/stash/pkg/job"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
@@ -60,6 +59,7 @@ func (s *Server) mountGoonseshSetup(r chi.Router, agent *goonsesh.Agent) {
 		r.Get(goonseshSetupPath+"/state", s.goonseshSetupState(agent))
 		r.Get(goonseshSetupPath+"/folders", goonseshSetupFolders)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stash", goonseshSetupLocateStash)
+		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/stash/folder", goonseshSetupCheckFolder)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/pick", goonseshSetupPick)
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/finish", s.goonseshSetupFinish(agent))
 		r.With(goonseshSetupWrite).Post(goonseshSetupPath+"/open", goonseshSetupOpen(agent))
@@ -246,6 +246,9 @@ var stashLookup struct {
 
 // findStashCached keeps the 2-second poll from opening the Stash database every time.
 func findStashCached() *goonsesh.StashInstall {
+	if install := goonseshSetupRemoteInstall(); install != nil {
+		return install
+	}
 	stashLookup.Lock()
 	defer stashLookup.Unlock()
 	if time.Since(stashLookup.at) > 15*time.Second {
@@ -254,17 +257,37 @@ func findStashCached() *goonsesh.StashInstall {
 	return stashLookup.install
 }
 
+// currentSetupJob is what the server is doing, in words for the member: Stash's job with the name
+// this server gave the step it belongs to (Stash's own is a bare "Scanning..."), else a step of the
+// server's own, else what the setup does in the background.
 func currentSetupJob(mgr *manager.Manager) *setupJob {
+	step := goonseshBoard.current(mgr)
 	for _, j := range mgr.JobManager.GetQueue() {
 		if j.Status == job.StatusReady || j.Status == job.StatusRunning {
 			progress := j.Progress
 			if progress <= 0 {
 				progress = -1
 			}
+			if step != nil && step.stashJob == j.ID {
+				return &setupJob{Description: step.Description, Progress: progress}
+			}
 			return &setupJob{Description: j.Description, Progress: progress}
 		}
 	}
-	return nil
+	if step != nil {
+		progress := step.Progress
+		if progress <= 0 {
+			progress = -1
+		}
+		return &setupJob{Description: step.Description, Progress: progress}
+	}
+	return goonseshSetupWork.job()
+}
+
+// goonseshMaySetUp: the library is not set up yet, or this window may set it up again
+// (goonseshMayManage).
+func goonseshMaySetUp(r *http.Request) bool {
+	return config.GetInstance().IsNewSystem() || goonseshMayManage(r)
 }
 
 func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
@@ -299,8 +322,15 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			// This screen is on the server's own computer: the server opens the browser for signing in.
 			"onThisComputer": requestIsLoopback(r),
 			"job":            currentSetupJob(mgr),
-			"sceneCount":     0,
-			"storage":        goonseshStorageState(mgr.Config),
+			// The setup works in the background (goonsesh_setup_work.go), whether it can be stopped
+			// now, and why the last one did not work.
+			"settingUp":  goonseshSetupWork.active(),
+			"canStop":    goonseshSetupWork.stoppable(),
+			"setupError": goonseshSetupWork.failure(),
+			// This window may change the library: its folders, and set it up again.
+			"canManage":  goonseshMayManage(r),
+			"sceneCount": 0,
+			"storage":    goonseshStorageState(mgr.Config),
 		}
 		if setupDone {
 			var count int
@@ -311,7 +341,8 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			})
 			out["sceneCount"] = count
 			out["home"] = goonseshHome(agent, mgr, count)
-		} else {
+		}
+		if !setupDone || r.URL.Query().Get("again") == "1" && goonseshMayManage(r) {
 			out["stash"] = findStashCached()
 			// The member's other computers with a library: this one can use theirs instead.
 			if st.Paired {
@@ -377,7 +408,7 @@ func goonseshSetupFolders(w http.ResponseWriter, r *http.Request) {
 	// The folder picker belongs to the setup. Once the library is set up, folders are read with the
 	// owner's session only (goonsesh_folders.go), not by whoever is on the network.
 	// After setup only for the desktop app's window on this computer: it adds folders to the library.
-	if !config.GetInstance().IsNewSystem() && !(goonsesh.SetupOnThisComputerOnly() && requestIsLoopback(r)) {
+	if !goonseshMaySetUp(r) {
 		writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "This server is already set up."})
 		return
 	}
@@ -452,30 +483,94 @@ func listMounts(dir string) []setupFolder {
 
 // goonseshSetupLocateStash points the setup at a Stash library that is not where Stash usually
 // keeps it: the member picks the folder with its config.yml (beside the program on Windows, a
-// container's config folder).
+// container's config folder), or types the address of a Stash on another computer. Neither: back to
+// what is found on this computer by itself.
 func goonseshSetupLocateStash(w http.ResponseWriter, r *http.Request) {
-	if !config.GetInstance().IsNewSystem() {
+	if !goonseshMaySetUp(r) {
 		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
 		return
 	}
 	var in struct {
-		Path string `json:"path"`
+		Path    string `json:"path"`
+		Address string `json:"address"`
+		APIKey  string `json:"apiKey"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&in); err != nil {
 		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
 		return
 	}
-	install := goonsesh.SetStashLocation(in.Path)
-	if install == nil {
-		writeGoonseshJSON(w, http.StatusNotFound, map[string]string{
-			"error": "No library in this folder. Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder.",
-		})
+	goonseshSetupWork.forgetFailure()
+	var install *goonsesh.StashInstall
+	switch {
+	case strings.TrimSpace(in.Address) != "":
+		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+		defer cancel()
+		stash, err := goonsesh.OpenRemoteStash(ctx, in.Address, in.APIKey)
+		if err == nil {
+			install, err = stash.Install(ctx)
+		}
+		if err == nil {
+			err = goonseshImportFits(install, manager.GetInstance().Database.AppSchemaVersion())
+			if err != nil {
+				writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if err != nil {
+			logger.Infof("[goonsesh] setup: no Stash at the typed address: %v", err)
+			kind, message := goonseshRemoteError(err)
+			writeGoonseshJSON(w, http.StatusBadGateway, map[string]string{"error": message, "kind": kind})
+			return
+		}
+		setGoonseshSetupRemote(install)
+		writeGoonseshJSON(w, http.StatusOK, map[string]any{"stash": install})
 		return
+	case strings.TrimSpace(in.Path) != "":
+		install = goonsesh.SetStashLocation(in.Path)
+		if install == nil {
+			writeGoonseshJSON(w, http.StatusNotFound, map[string]string{
+				"error": "No library in this folder. Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder.",
+			})
+			return
+		}
+	default:
+		goonsesh.SetStashLocation("")
+		install = goonsesh.FindStashInstall()
 	}
+	setGoonseshSetupRemote(nil)
 	stashLookup.Lock()
 	stashLookup.install, stashLookup.at = install, time.Now()
 	stashLookup.Unlock()
 	writeGoonseshJSON(w, http.StatusOK, map[string]any{"stash": install})
+}
+
+// goonseshSetupCheckFolder: POST …/stash/folder {"folder", "path"}: whether the folder the member
+// chose for one of the library's holds its videos, by looking for a few of them there.
+func goonseshSetupCheckFolder(w http.ResponseWriter, r *http.Request) {
+	if !goonseshMaySetUp(r) {
+		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
+		return
+	}
+	var in struct {
+		Folder string `json:"folder"`
+		Path   string `json:"path"`
+	}
+	if err := readGoonseshBody(r, &in); err != nil {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+		return
+	}
+	path, ok := goonseshUsableFolder(in.Path)
+	if !ok {
+		writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "This folder can't be used: " + in.Path})
+		return
+	}
+	found, of := 0, 0
+	if install := chosenStash(); install != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		found, of = goonsesh.SamplesIn(path, in.Folder, install.Samples(ctx, in.Folder))
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"path": path, "found": found, "of": of})
 }
 
 // --- open -------------------------------------------------------------------------------------
@@ -598,6 +693,8 @@ type setupFinishInput struct {
 	// on goonsesh.com's connect page). False holds this computer's hashing back from the start
 	// (goonsesh_home.go, the settings' switch of the same name). Left out: on.
 	ShareTags *bool `json:"shareTags"`
+	// The library is set up already and the member sets it up again (goonsesh_setup_again.go).
+	Again bool `json:"again"`
 }
 
 var setupRunning sync.Mutex
@@ -610,16 +707,24 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 		}
 		defer setupRunning.Unlock()
 
-		mgr := manager.GetInstance()
-		if !mgr.Config.IsNewSystem() {
-			writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
-			return
-		}
 		// The library comes first (2026-12-01): folders or Stash need no account, and the scan runs
 		// while the member signs in. Only another computer's library needs it: goonsesh says which.
 		var in setupFinishInput
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+			return
+		}
+		mgr := manager.GetInstance()
+		if !mgr.Config.IsNewSystem() {
+			if in.Again && goonseshMayManage(r) {
+				finishGoonseshAgain(w, mgr, in)
+				return
+			}
+			writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
+			return
+		}
+		if goonseshSetupWork.active() {
+			writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "Setup is already running."})
 			return
 		}
 
@@ -633,44 +738,141 @@ func (s *Server) goonseshSetupFinish(agent *goonsesh.Agent) http.HandlerFunc {
 				return
 			}
 		}
-		input, install, err := setupInputFor(in, mgr.Database.AppSchemaVersion())
+		input, plan, err := setupInputFor(in, mgr.Database.AppSchemaVersion())
 		if err != nil {
 			writeGoonseshJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := mgr.Setup(context.Background(), input); err != nil {
-			logger.Errorf("[goonsesh] setup failed: %v", err)
-			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Setup failed: " + err.Error()})
+		setUp := func(ctx context.Context) error {
+			if err := bringGoonseshLibrary(ctx, &input, plan, mgr.Database.AppSchemaVersion()); err != nil {
+				return err
+			}
+			if err := mgr.Setup(context.Background(), input); err != nil {
+				return errors.New("Setup failed: " + err.Error())
+			}
+			s.goonseshChosenAtSetup(agent, mgr, in, plan)
+			logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))
+			return nil
+		}
+		if plan != nil && plan.install.Remote != nil {
+			// Over the network this takes as long as it takes: the window looks on.
+			goonseshSetupWork.start("Asking Stash for your library…", func(ctx context.Context) error {
+				if err := setUp(ctx); err != nil {
+					return err
+				}
+				return afterGoonseshSetup(ctx, mgr, plan)
+			})
+			writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
 			return
 		}
-		if install != nil {
-			keepStashSettings(mgr.Config, install)
-		} else {
-			// A fresh library: a folder of pictures is a gallery (Stash's default leaves such
-			// pictures loose, and My Library shows galleries). An imported one keeps Stash's choice.
-			mgr.Config.SetInterface(config.CreateGalleriesFromFolders, true)
-			if err := mgr.Config.Write(); err != nil {
-				logger.Warnf("[goonsesh] could not save the gallery setting: %v", err)
-			}
+		if err := setUp(context.Background()); err != nil {
+			logger.Errorf("[goonsesh] setup failed: %v", err)
+			writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
 		}
-		if in.Mode == "other" {
-			source := in.LibraryOf
-			if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
-				logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
-			}
-		}
-		if in.ShareTags != nil && in.Mode != "other" {
-			if err := agent.SetShareTags(*in.ShareTags); err != nil {
-				logger.Warnf("[goonsesh] could not keep 'share tags': %v", err)
-			}
-		}
-		logger.Infof("[goonsesh] set up (%s) — library: %d folder(s)", in.Mode, len(input.Stashes))
-		go afterGoonseshSetup(mgr, install)
+		goonseshSetupWork.start("", func(ctx context.Context) error { return afterGoonseshSetup(ctx, mgr, plan) })
 		writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 
-func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *goonsesh.StashInstall, error) {
+// goonseshChosenAtSetup keeps what the member chose beside the library itself.
+func (s *Server) goonseshChosenAtSetup(agent *goonsesh.Agent, mgr *manager.Manager, in setupFinishInput, plan *goonseshImportPlan) {
+	if plan != nil {
+		keepStashSettings(mgr.Config, plan.install)
+	} else {
+		// A fresh library: a folder of pictures is a gallery (Stash's default leaves such
+		// pictures loose, and My Library shows galleries). An imported one keeps Stash's choice.
+		mgr.Config.SetInterface(config.CreateGalleriesFromFolders, true)
+		if err := mgr.Config.Write(); err != nil {
+			logger.Warnf("[goonsesh] could not save the gallery setting: %v", err)
+		}
+	}
+	if in.Mode == "other" {
+		source := in.LibraryOf
+		if err := goonseshScreen.apply(goonseshScreenInput{Source: &source}); err != nil {
+			logger.Warnf("[goonsesh] could not keep the other computer's library: %v", err)
+		}
+	}
+	if in.ShareTags != nil && in.Mode != "other" {
+		if err := agent.SetShareTags(*in.ShareTags); err != nil {
+			logger.Warnf("[goonsesh] could not keep 'share tags': %v", err)
+		}
+	}
+}
+
+// finishGoonseshAgain: the same answers on a server that has a library (goonsesh_setup_again.go).
+// Everything runs in the background; what went wrong is in the window's state.
+func finishGoonseshAgain(w http.ResponseWriter, mgr *manager.Manager, in setupFinishInput) {
+	refuse := func(status int, message string) {
+		writeGoonseshJSON(w, status, map[string]string{"error": message})
+	}
+	var run func(ctx context.Context) error
+	switch in.Mode {
+	case "fresh":
+		if len(in.Folders) == 0 {
+			refuse(http.StatusBadRequest, "Choose at least one folder.")
+			return
+		}
+		for i, path := range in.Folders {
+			// A drive that is unplugged right now keeps its place in the library.
+			if known, _ := goonseshLibraryRoot(path); known != nil {
+				in.Folders[i] = filepath.Clean(known.Path)
+				continue
+			}
+			usable, ok := goonseshUsableFolder(path)
+			if !ok {
+				refuse(http.StatusBadRequest, "This folder can't be used: "+path)
+				return
+			}
+			in.Folders[i] = usable
+		}
+		run = func(ctx context.Context) error {
+			if err := changeGoonseshFolders(ctx, mgr, in.Folders, in.Photos == nil || *in.Photos); err != nil {
+				return err
+			}
+			goonseshBoard.startPipeline(mgr)
+			return nil
+		}
+	case "stash":
+		install := chosenStash()
+		if install == nil {
+			refuse(http.StatusBadRequest, "The Stash library isn't there any more.")
+			return
+		}
+		if install.Kind == goonsesh.KindServer && goonsesh.SameFile(install.DatabaseFile, mgr.Config.GetDatabasePath()) {
+			refuse(http.StatusBadRequest, "That's the library you are using already.")
+			return
+		}
+		plan, err := planGoonseshImport(in, install, mgr.Database.AppSchemaVersion())
+		if err != nil {
+			refuse(http.StatusBadRequest, err.Error())
+			return
+		}
+		run = func(ctx context.Context) error {
+			if err := setGoonseshUpAgain(ctx, mgr, plan); err != nil {
+				return err
+			}
+			return afterGoonseshSetup(ctx, mgr, plan)
+		}
+	default:
+		refuse(http.StatusBadRequest, "Choose how to set up the library.")
+		return
+	}
+	// The first setup may still be busy with the library it made.
+	if goonseshSetupWork.active() && !goonseshSetupWork.stop() && goonseshSetupWork.active() {
+		refuse(http.StatusConflict, "Your library is being updated. Try again in a moment.")
+		return
+	}
+	if !goonseshSetupWork.start("Getting things ready…", run) {
+		refuse(http.StatusConflict, "Setup is already running.")
+		return
+	}
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
+}
+
+// setupInputFor checks what the member chose and says how to set up with it. Nothing is written yet
+// (bringGoonseshLibrary does that). The plan is nil when no library comes along.
+func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *goonseshImportPlan, error) {
 	dataDir := config.GoonseshDataDir()
 	input := manager.SetupInput{
 		ConfigLocation: filepath.Join(dataDir, "config.yml"),
@@ -688,18 +890,13 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 		input.CacheLocation = place.Cache
 		input.BlobsLocation = place.Blobs
 	}
-	usable := func(path string) (string, bool) {
-		path = filepath.Clean(strings.TrimSpace(path))
-		info, err := os.Stat(path)
-		return path, filepath.IsAbs(path) && err == nil && info.IsDir()
-	}
 	switch in.Mode {
 	case "other":
 		// No library on this computer: the photos come from another one (checked by the caller).
 		return input, nil, nil
 	case "fresh":
 		for _, path := range in.Folders {
-			path, ok := usable(path)
+			path, ok := goonseshUsableFolder(path)
 			if !ok {
 				return input, nil, errors.New("This folder can't be used: " + path)
 			}
@@ -712,49 +909,49 @@ func setupInputFor(in setupFinishInput, appSchema uint) (manager.SetupInput, *go
 		}
 		return input, nil, nil
 	case "stash":
-		install := goonsesh.FindStashInstall()
+		install := chosenStash()
 		if install == nil {
 			return input, nil, errors.New("The Stash library isn't there any more.")
 		}
-		if install.Kind == goonsesh.KindServer {
-			return serverFolderInput(input, in, install, appSchema)
-		}
-		if install.SchemaVersion > appSchema {
-			return input, nil, errors.New("This Stash is newer than this Goonsesh Server. Update Goonsesh Server, then bring the library over.")
-		}
-		for _, folder := range install.Folders {
-			path := folder.Path
-			if folder.Missing {
-				moved, named := in.Moved[folder.Path]
-				if !named {
-					return input, nil, errors.New("Say where this folder is on this computer: " + folder.Path)
-				}
-				if strings.TrimSpace(moved) == "" {
-					continue // left out
-				}
-				var ok bool
-				if path, ok = usable(moved); !ok {
-					return input, nil, errors.New("This folder can't be used: " + moved)
-				}
-			}
-			input.Stashes = append(input.Stashes, &config.StashConfigInput{
-				Path: path, ExcludeVideo: folder.ExcludeVideo, ExcludeImage: folder.ExcludeImage,
-			})
-		}
-		if len(input.Stashes) == 0 {
-			return input, nil, errors.New("Choose at least one folder.")
-		}
-		// Whatever is at the database's place now is what an earlier try left: nothing is set up yet.
-		goonsesh.RemoveDatabase(input.DatabaseFile)
-		if err := goonsesh.CopyStashDatabase(install.DatabaseFile, input.DatabaseFile); err != nil {
+		plan, err := planGoonseshImport(in, install, appSchema)
+		if err != nil {
 			return input, nil, err
 		}
+		input.Stashes = plan.stashes
 		// Pictures, covers and previews get their place in this server's own folder (the default
 		// locations) and are taken over into it after the setup — never used where Stash keeps them.
 		input.StoreBlobsInDatabase = install.BlobsInDatabase
-		return input, install, nil
+		if plan.inPlace() {
+			// Its database, previews and pictures stay where they are and are used there; only the
+			// settings are made anew in the data folder.
+			input.DatabaseFile = install.DatabaseFile
+			input.GeneratedLocation = install.GeneratedDir
+			input.CacheLocation = filepath.Join(install.ServerFolderRoot(), "cache")
+			if !install.BlobsInDatabase {
+				input.BlobsLocation = install.BlobsDir
+			}
+		}
+		return input, plan, nil
 	}
 	return input, nil, errors.New("Choose how to set up the library.")
+}
+
+// bringGoonseshLibrary puts the library's database where the setup will open it.
+func bringGoonseshLibrary(ctx context.Context, input *manager.SetupInput, plan *goonseshImportPlan, appSchema uint) error {
+	if plan == nil {
+		return nil
+	}
+	if plan.inPlace() {
+		nameGoonseshFolders(input.DatabaseFile, plan)
+		return nil
+	}
+	// Whatever is at the database's place now is what an earlier try left: nothing is set up yet.
+	goonsesh.RemoveDatabase(input.DatabaseFile)
+	if err := copyGoonseshImport(ctx, plan, input.DatabaseFile, appSchema); err != nil {
+		goonsesh.RemoveDatabase(input.DatabaseFile)
+		return err
+	}
+	return nil
 }
 
 // keepStashSettings carries over what the Stash config says beyond its folders (stashimport.go):
@@ -807,49 +1004,41 @@ func takeOverStashFiles(ctx context.Context, mgr *manager.Manager, install *goon
 	waitForJob(mgr, id)
 }
 
-// afterGoonseshSetup brings an imported database up to this version's schema, then scans so new
-// videos are picked up and every scene has a cover.
-func afterGoonseshSetup(mgr *manager.Manager, install *goonsesh.StashInstall) {
-	ctx := context.Background()
-	imported := install != nil
+// afterGoonseshSetup gives a library that came along its files, brings its database up to this
+// version's schema, and then starts the first run over the library (goonsesh_tasks.go), which the
+// window shows and can stop like any other.
+func afterGoonseshSetup(ctx context.Context, mgr *manager.Manager, plan *goonseshImportPlan) error {
 	// A Goonsesh Server folder is used where it is: its files are this server's own already.
-	if imported && install.Kind != goonsesh.KindServer {
-		takeOverStashFiles(ctx, mgr, install)
+	if plan != nil && !plan.inPlace() && plan.install.Remote == nil {
+		takeOverStashFiles(ctx, mgr, plan.install)
 		// Scrapers and plugins that came along are there now.
 		mgr.RefreshScraperCache()
 		mgr.RefreshPluginCache()
 	}
-	if imported && mgr.Database.Version() != mgr.Database.AppSchemaVersion() {
-		migrate := &task.MigrateJob{Config: mgr.Config, Database: mgr.Database}
-		if err := migrate.PreExecute(); err != nil {
-			logger.Errorf("[goonsesh] migration: %v", err)
-			return
+	if plan != nil && mgr.Database.Version() != mgr.Database.AppSchemaVersion() {
+		// To its end, whatever is stopped: without it there is no library at all.
+		if err := runGoonseshMigration(context.WithoutCancel(ctx), mgr, mgr.Database); err != nil {
+			return err
 		}
-		id := mgr.JobManager.Add(ctx, "Updating your Stash library for Goonsesh Server…", migrate)
-		if !waitForJob(mgr, id) {
-			logger.Errorf("[goonsesh] the library update did not finish — scan skipped")
-			return
+	}
+	if plan != nil {
+		goonseshBoard.setBroughtOver(true)
+		if plan.install.Remote != nil {
+			fetchRemoteStashFiles(ctx, mgr, plan.install.Remote)
+			// Its API key is not needed any more.
+			setGoonseshSetupRemote(nil)
 		}
 	}
 	// A computer without ffmpeg gets it first: the scan cannot read a video without it.
 	goonseshEnsureFFmpeg(mgr)
-	for waited := 0; (mgr.FFMpeg == nil || mgr.FFProbe == nil) && waited < 600 && currentSetupJob(mgr) != nil; waited++ {
+	for waited := 0; (mgr.FFMpeg == nil || mgr.FFProbe == nil) && waited < 600 && len(mgr.JobManager.GetQueue()) > 0 && ctx.Err() == nil; waited++ {
 		time.Sleep(time.Second)
 	}
-	input := manager.ScanMetadataInput{}
-	scan, _ := mgr.Config.GoonseshScanOptions()
-	input.ScanGenerateCovers = scan.ScanGenerateCovers
-	id, err := mgr.Scan(ctx, input)
-	if err != nil {
-		logger.Errorf("[goonsesh] scan: %v", err)
-		return
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	waitForJob(mgr, id)
-	// Photo sets with the videos they are named after (goonsesh_photosets.go), as after every scan.
-	if goonseshImport != nil {
-		goonseshImport.matchPhotoSets(ctx, mgr.Repository)
-	}
-	generateMissingCovers(ctx, mgr)
+	goonseshBoard.startPipeline(mgr)
+	return nil
 }
 
 // generateMissingCovers gives every scene without a cover one. A scan only covers the scenes it
@@ -956,42 +1145,4 @@ func goonseshSetupPick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeGoonseshJSON(w, http.StatusOK, map[string]string{"path": path})
-}
-
-// serverFolderInput sets up with a Goonsesh Server folder as it is (goonsesh/serverfolder.go): its
-// database, previews and pictures stay where they are and are used there; only the settings are made
-// anew in the data folder. Its library folders are as Stash's are: one not on this computer under
-// its name is asked for. None at all is fine: the member adds folders afterwards.
-func serverFolderInput(input manager.SetupInput, in setupFinishInput, install *goonsesh.StashInstall, appSchema uint) (manager.SetupInput, *goonsesh.StashInstall, error) {
-	if install.SchemaVersion > appSchema {
-		return input, nil, errors.New("This library is from a newer Goonsesh Server. Update Goonsesh Server, then choose it again.")
-	}
-	root := install.ServerFolderRoot()
-	input.DatabaseFile = install.DatabaseFile
-	input.GeneratedLocation = install.GeneratedDir
-	input.CacheLocation = filepath.Join(root, "cache")
-	if !install.BlobsInDatabase {
-		input.BlobsLocation = install.BlobsDir
-	}
-	input.StoreBlobsInDatabase = install.BlobsInDatabase
-	for _, folder := range install.Folders {
-		path := folder.Path
-		if folder.Missing {
-			moved, named := in.Moved[folder.Path]
-			if !named {
-				return input, nil, errors.New("Say where this folder is on this computer: " + folder.Path)
-			}
-			if strings.TrimSpace(moved) == "" {
-				continue // left out
-			}
-			path = filepath.Clean(strings.TrimSpace(moved))
-			if info, err := os.Stat(path); !filepath.IsAbs(path) || err != nil || !info.IsDir() {
-				return input, nil, errors.New("This folder can't be used: " + moved)
-			}
-		}
-		input.Stashes = append(input.Stashes, &config.StashConfigInput{
-			Path: path, ExcludeVideo: folder.ExcludeVideo, ExcludeImage: folder.ExcludeImage,
-		})
-	}
-	return input, install, nil
 }

@@ -24,7 +24,7 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 	board := goonseshBoard
 	board.mu.Lock()
 	last, next, every, auto, covers, tv, tvStream := board.lastScan, board.nextScan, board.every, board.autoScanning(), board.autoCovers, board.tv, board.tvStream
-	stoppedAt, running := board.stoppedAt, board.running
+	stoppedAt, running, broughtOver := board.stoppedAt, board.running, board.broughtOver
 	held := append([]goonseshHeldFolder{}, board.held...)
 	board.mu.Unlock()
 	out := map[string]any{
@@ -45,8 +45,10 @@ func goonseshHome(agent *goonsesh.Agent, mgr *manager.Manager, scenes int) map[s
 		"lowRes": goonseshLowRes.status(),
 		// Stopped in this window: said until the next run starts.
 		"stoppedAt": goonseshTime(stoppedAt),
-		"working":   running,
-		"problems":  goonseshProblems(mgr),
+		"working":   running || goonseshSetupWork.stoppable(),
+		// Just brought over, and its first look for new files still runs.
+		"broughtOver": broughtOver,
+		"problems":    goonseshProblems(mgr),
 		// What needs the member's look (it was on goonsesh.com's computer page until 2026-12-08):
 		// folders with files that can't be found, and videos ffmpeg could not read.
 		"held":       held,
@@ -103,7 +105,10 @@ func goonseshHomeUpdate(agent *goonsesh.Agent) http.HandlerFunc {
 // goonseshHomeStop: POST /goonsesh/setup/stop — stop what the library is doing (scan, preparing
 // videos, looking them up, clean-up). "Scan now" starts it again.
 func goonseshHomeStop(w http.ResponseWriter, r *http.Request) {
-	stopped := goonseshBoard.stop(manager.GetInstance())
+	mgr := manager.GetInstance()
+	// What the setup does in the background: bringing a library over, its covers and previews.
+	stopped := goonseshSetupWork.stop()
+	stopped = goonseshBoard.stop(mgr) || stopped
 	writeGoonseshJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
 }
 
@@ -258,12 +263,23 @@ func (f *goonseshFingerprinter) setPaused(paused bool) error {
 // (a server without a window answers its setup screen on the home network).
 func goonseshAppOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !goonsesh.SetupOnThisComputerOnly() || !requestIsLoopback(r) || config.GetInstance().IsNewSystem() {
+		if !goonseshMayManage(r) || config.GetInstance().IsNewSystem() {
 			writeGoonseshJSON(w, http.StatusForbidden, map[string]string{"error": "Only in Goonsesh Server's window on this computer."})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// goonseshMayManage: this request may change the library and the account. The app's window on its
+// own computer may. A server without a window has no such place, so there it is done in Stash's own
+// settings, behind Stash's own password, unless whoever runs it opens these controls to the home
+// network with GOONSESH_LAN_SETTINGS=1 (anyone there can then change the library).
+func goonseshMayManage(r *http.Request) bool {
+	if goonsesh.SetupOnThisComputerOnly() {
+		return requestIsLoopback(r)
+	}
+	return os.Getenv("GOONSESH_LAN_SETTINGS") == "1"
 }
 
 // goonseshHomeDisconnect: POST /goonsesh/setup/disconnect — this computer leaves the member's account.

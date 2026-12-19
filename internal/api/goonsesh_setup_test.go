@@ -127,9 +127,15 @@ func TestBringingAStashLibraryOver(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, goonseshDatabaseName), []byte("half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	input, install, err := setupInputFor(setupFinishInput{Mode: "stash", Moved: map[string]string{"/not-on-this-computer": elsewhere}}, 70)
-	if err != nil || install == nil {
+	input, plan, err := setupInputFor(setupFinishInput{Mode: "stash", Moved: map[string]string{"/not-on-this-computer": elsewhere}}, 70)
+	if err != nil || plan == nil {
 		t.Fatalf("placed folder: %v", err)
+	}
+	if err := bringGoonseshLibrary(context.Background(), &input, plan, 70); err != nil {
+		t.Fatalf("bringing the library: %v", err)
+	}
+	if goonsesh.DatabaseSchema(filepath.Join(data, goonseshDatabaseName)) != 70 {
+		t.Fatal("the library's database did not come along")
 	}
 	if len(input.Stashes) != 2 || input.Stashes[1].Path != elsewhere || !input.Stashes[1].ExcludeImage {
 		t.Fatalf("folders = %+v", input.Stashes)

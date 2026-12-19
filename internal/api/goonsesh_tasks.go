@@ -110,6 +110,12 @@ type goonseshTaskBoard struct {
 	stopping  bool
 	cancel    context.CancelFunc
 	stoppedAt time.Time
+
+	// The library is being set up again (goonsesh_setup_again.go): no run starts meanwhile.
+	paused bool
+	// A library was just brought over and its first look for new files is not done: the window then
+	// says that everything is here already, instead of a bare "scanning".
+	broughtOver bool
 }
 
 var goonseshBoard = &goonseshTaskBoard{
@@ -390,6 +396,10 @@ func (b *goonseshTaskBoard) current(mgr *manager.Manager) *goonseshTask {
 // library without any. While it runs, the request waits its turn (false: it was queued).
 func (b *goonseshTaskBoard) startPipeline(mgr *manager.Manager, paths ...string) bool {
 	b.mu.Lock()
+	if b.paused {
+		b.mu.Unlock()
+		return false
+	}
 	if b.running {
 		b.queue(paths)
 		b.mu.Unlock()
@@ -432,6 +442,20 @@ func (b *goonseshTaskBoard) isStopping() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.stopping
+}
+
+// pauseForSetup holds every run back while the library is set up again.
+func (b *goonseshTaskBoard) pauseForSetup(paused bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused = paused
+}
+
+// setBroughtOver: see broughtOver.
+func (b *goonseshTaskBoard) setBroughtOver(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.broughtOver = on
 }
 
 // queue keeps a request for after the current run, once (b.mu held).
@@ -523,6 +547,7 @@ func (b *goonseshTaskBoard) runPipelineOnce(ctx context.Context, mgr *manager.Ma
 	scanned := b.runStep(mgr, "scan", description, func() (int, error) {
 		return mgr.Scan(ctx, manager.ScanMetadataInput{Paths: paths, ScanMetadataOptions: scan})
 	})
+	b.setBroughtOver(false)
 	if !scanned {
 		return
 	}
