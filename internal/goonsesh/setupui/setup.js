@@ -126,8 +126,8 @@
       return renderLibrary();
     }
     if (!state.connected) {
-      // Back to the first question: the wrong folders are noticed while their scan runs.
-      $("nav-back").hidden = !state.canManage;
+      // No way back from here: setting up is done. Another library is a link of its own (the wrong
+      // folders are noticed while their scan runs); as a back arrow it led round in a circle.
       return renderConnect(true);
     }
 
@@ -181,6 +181,7 @@
     text("connect-text", afterSetup
       ? "Your library is set up on this computer. Sign in with goonsesh to see it in My Library: goonsesh opens in your browser, sign in there and click Connect."
       : "Use the account your other computer is connected to. This computer then plays its videos and keeps no library of its own. goonsesh opens in your browser: sign in there and click Connect.");
+    $("connect-again").hidden = !afterSetup || !state.canManage;
     $("connect-text").hidden = waitingForBrowser;
     $("connect-waiting").hidden = !waitingForBrowser;
     $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
@@ -1578,6 +1579,7 @@
     render();
   });
   $("set-again").addEventListener("click", startAgain);
+  $("connect-again").addEventListener("click", startAgain);
   $("working-stop").addEventListener("click", async () => {
     stopping = true;
     render();
@@ -1683,9 +1685,6 @@
         mode = mode === "stash" && state.stash && state.stash.kind === "remote" ? "address" : "";
         chosen = true;
       }
-    } else if (state && !state.connected) {
-      startAgain();
-      return;
     } else if (view === "settings" && settingsPage) {
       settingsPage = "";
       $("set-error").hidden = true;
