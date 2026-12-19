@@ -180,7 +180,7 @@
     text("connect-title", afterSetup ? "Connect to goonsesh" : "Sign in with goonsesh");
     text("connect-text", afterSetup
       ? "Your library is set up on this computer. Sign in with goonsesh to see it in My Library: goonsesh opens in your browser, sign in there and click Connect."
-      : "Your videos stay on this computer. goonsesh opens in your browser: sign in there and click Connect.");
+      : "Use the account your other computer is connected to. This computer then plays its videos and keeps no library of its own. goonsesh opens in your browser: sign in there and click Connect.");
     $("connect-text").hidden = waitingForBrowser;
     $("connect-waiting").hidden = !waitingForBrowser;
     $("signin").textContent = waitingForBrowser ? "Open it again" : "Sign in with goonsesh";
@@ -253,10 +253,11 @@
     $("address-key-note").hidden = !needsKey;
     $("address-go").disabled = asking;
     text("address-go", asking ? "Looking for Stash…" : "Continue");
-    $("stash-offer").hidden = mode !== "stash" || !stash;
-    $("stash-actions").hidden = mode !== "stash" || !stash;
-    $("folders-step").hidden = mode !== "fresh";
-    $("folder-actions").hidden = mode !== "fresh";
+    // The folder picker has the page to itself: under the list it opened out of sight.
+    $("stash-offer").hidden = mode !== "stash" || !stash || locating;
+    $("stash-actions").hidden = mode !== "stash" || !stash || locating;
+    $("folders-step").hidden = mode !== "fresh" || locating;
+    $("folder-actions").hidden = mode !== "fresh" || locating;
     $("back-to-stash").hidden = !stash || redo;
     $("locate-stash").hidden = mode !== "stash" || !stash || stash.kind !== "stash" || locating;
     $("nav-back").hidden = locating || (mode === "" && !(again && !noFolders()));
@@ -267,7 +268,6 @@
     $("stash-moved-note").hidden = !remote;
     $("start-fresh").hidden = redo;
     text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
-    $("stash-facts").hidden = server;
     $("stash-copied").hidden = server;
     $("server-note").hidden = !server;
     text("use-stash", server ? "Use this library" : "Use my Stash library");
@@ -1362,7 +1362,7 @@
 
   const PICKER_PURPOSE = {
     settings: "",
-    folder: "",
+    folder: "Choose a folder with your videos and photos.",
     stash: "Choose the folder that holds Stash's config.yml. Where Stash keeps it:",
     server: "Choose your Goonsesh Server folder. It is used where it is.",
     moved: "",
@@ -1694,7 +1694,7 @@
     }
     render();
   });
-  $("other-signin-go").addEventListener("click", () => { wantSignIn = true; render(); });
+  $("other-signin").addEventListener("click", () => { wantSignIn = true; render(); });
   $("home-stop").addEventListener("click", async () => {
     stopping = true;
     render();
@@ -1786,11 +1786,6 @@
   $("scr-source").addEventListener("change", (event) => saveScreen({ source: event.target.value, photos: { orientation: "landscape", quality: "1080" } }));
   $("set-add-folder").addEventListener("click", () => openPicker("settings"));
   $("storage-change").addEventListener("click", () => openPicker("storage"));
-  $("other-info").addEventListener("click", (event) => {
-    const open = $("other-note").hidden;
-    $("other-note").hidden = !open;
-    event.currentTarget.setAttribute("aria-expanded", String(open));
-  });
   // Another browser than the one the app opens: the same sign-in link, to copy. Nothing is opened.
   $("signin-other").addEventListener("click", async () => {
     $("connect-error").hidden = true;

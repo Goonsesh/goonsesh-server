@@ -60,22 +60,19 @@
         <h1 id="library-title">Your library</h1>
         <p class="signed-in" id="signed-in"></p>
 
-        <div id="other-offer" hidden>
-          <p class="text"><strong>Use the library of another computer?</strong></p>
-          <p class="text dim">This computer then keeps no library of its own and shows that computer's photos on its screen.</p>
-          <div class="set-buttons" id="other-libraries"></div>
-        </div>
-
         <p class="notice" id="again-note" hidden></p>
 
         <div id="library-choice" hidden>
-          <p class="text"><strong>Do you already use Stash?</strong></p>
-          <p class="text dim">Your videos, tags, covers and previews come along. Your Stash stays as it is.</p>
+          <p class="text"><strong>Do you already use Stash?</strong><br><span class="dim">Your videos, tags, covers and previews come along. Your Stash stays as it is.</span></p>
+          <div class="answers">
+            <button type="button" class="btn btn--primary" id="choose-stash">Yes, on this computer</button>
+            <button type="button" class="btn btn--primary" id="choose-address">Yes, on a NAS or another computer</button>
+            <button type="button" class="btn btn--secondary" id="choose-fresh">No, start with my folders</button>
+          </div>
         </div>
 
         <form id="address-step" hidden novalidate>
-          <p class="text"><strong>Where do you open Stash?</strong></p>
-          <p class="text dim">Copy the address from your browser while Stash is open.</p>
+          <p class="text"><strong>Where do you open Stash?</strong><br><span class="dim">Copy the address from your browser while Stash is open.</span></p>
           <label class="field"><span>Address</span><input type="text" id="address-url" placeholder="http://192.168.0.10:9999" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></label>
           <label class="field" id="address-key-field" hidden><span>API key</span><input type="password" id="address-key" autocomplete="off" spellcheck="false"></label>
           <p class="text dim" id="address-key-note" hidden>In Stash: Settings, Security, API key. It is only used to read your library once.</p>
@@ -83,18 +80,12 @@
 
         <div id="stash-offer" hidden>
           <p class="text"><strong id="stash-title">We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
-          <ul class="facts" id="stash-facts">
-            <li><strong>Comes along:</strong> folders, scenes, performers, studios, tags, covers and previews.</li>
-            <li>Stash stays as it is.</li>
-            <li>Your videos stay where they are.</li>
-          </ul>
           <p class="text" id="server-note" hidden><strong>Used as it is</strong><br><span class="dim">Nothing is copied. Its scenes, tags and previews stay in this folder.</span></p>
-          <p class="text" id="stash-copied"><strong>Copied once</strong><br><span class="dim">Keep using the Stash pages you know: Open Stash. Edits in your old Stash won't carry over; new files in your folders show up on their own.</span></p>
           <div id="stash-moved" hidden>
-            <p class="text">Where are these folders on this computer?</p>
-            <p class="text dim" id="stash-moved-note" hidden>Videos on a NAS? Open its shared folder on this computer first, then choose it here.</p>
+            <p class="text"><strong>Where are these folders on this computer?</strong><span class="dim" id="stash-moved-note" hidden><br>Videos on a NAS? Open its shared folder on this computer first, then choose it here.</span></p>
             <ul class="rows" id="stash-missing"></ul>
           </div>
+          <p class="text dim" id="stash-copied">Tags, performers, studios, covers and previews are copied once. Your old Stash stays as it is, and later edits there don't carry over.</p>
         </div>
 
         <div id="folders-step" hidden>
@@ -133,17 +124,14 @@
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
+        <div class="other-offer" id="other-offer" hidden>
+          <p class="text"><strong>Or use the library of your other computer</strong><br><span class="dim">This computer then keeps no library of its own and shows that computer's photos on its screen.</span></p>
+          <div class="set-buttons" id="other-libraries"></div>
+        </div>
         <p class="error" id="library-error" hidden></p>
       </div>
       <div class="actions" id="choice-actions" hidden>
-        <div class="other-choice" id="other-signin" hidden>
-          <p class="text"><strong>Goonsesh Server on another computer?</strong> <button type="button" class="info" id="other-info" aria-expanded="false" aria-controls="other-note" aria-label="What this means">i</button><br><span class="dim">Use its library on this computer too.</span></p>
-          <p class="text dim info-note" id="other-note" hidden>Sign in with the account your other computer is connected to. This computer then keeps no library of its own: it plays that computer's videos, and you can use its photos as your screensaver.</p>
-          <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
-        </div>
-        <button type="button" class="btn btn--primary" id="choose-stash">Yes, on this computer</button>
-        <button type="button" class="btn btn--primary" id="choose-address">Yes, on a NAS or another computer</button>
-        <button type="button" class="btn btn--secondary" id="choose-fresh">No, start with my folders</button>
+        <button type="button" class="link link--center" id="other-signin" hidden>I have Goonsesh Server on another computer</button>
         <button type="button" class="link link--center" id="choose-server">I have a Goonsesh Server folder</button>
       </div>
       <div class="actions" id="address-actions" hidden>

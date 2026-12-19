@@ -336,9 +336,13 @@ h2 {
 .job-row { display: flex; align-items: flex-start; gap: 12px; }
 .job-row .text { flex: 1; min-width: 0; }
 .job-row .btn { flex: none; margin-top: -4px; }
-/* Another computer's library, above the two choices, not a line under them. */
-.other-choice { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
-.other-choice .text { margin: 0; }
+/* The answers stand right under their question; another computer's library is a way of its own,
+   under a line. */
+.answers { display: flex; flex-direction: column; gap: 8px; }
+.other-offer { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.other-offer .text { margin: 0; }
+#stash-moved { margin-bottom: 16px; }
+#locate-stash { display: block; margin-top: 12px; }
 
 /* A small button in its row, on the right: the web app's settings button (Settings.css .setBtn). */
 .pill {
@@ -371,8 +375,6 @@ h2 {
 /* The share switch right under "Library files": one list to the eye. */
 .storage-step:not([hidden]) + .share-step li:first-child { border-top: none; }
 
-/* "Library on another computer?": its i unfolds the note under it. */
-.info-note { margin: 0; font-size: 0.85rem; line-height: 1.45; }
 /* Signing in from another browser than the one the app opens: the link to copy. */
 #signin-other { align-self: center; }
 .copy-link { display: flex; flex-direction: column; gap: 8px; }
@@ -477,7 +479,7 @@ h2 {
 .set-https-list { margin: 6px 0 0; padding: 0; list-style: none; font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; user-select: text; }
 #set-https-more summary { cursor: pointer; margin-top: 4px; }
 
-/* The three answers to the first question, and the quiet fourth under them. */
+/* For those who have Goonsesh Server already: quiet, at the bottom of the first question. */
 .link--center { align-self: center; padding: 6px 0 0; }
 #again-note { margin: 0 0 16px; }
 .rows li small.warn { color: var(--danger); }
