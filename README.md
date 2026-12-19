@@ -27,6 +27,12 @@ library, read straight from this server by your browser.
   same drive, copies otherwise), so nothing done here changes or deletes anything of Stash's. Scan
   exclusions, metadata sources with their keys, installed scrapers and plugins and the sign-in come
   along. A library folder that has another name on this computer can be placed during setup.
+  A Stash on a NAS or another computer is read by the address it is opened at (with its API key when
+  it has a password): its database is copied over the network, then its covers and previews.
+- **Set up again** (Settings, Library) answers the first question anew on a running server. The
+  library until then is kept whole in `previous` in the data folder and can be chosen again. On a
+  server without a window these controls are off; `GOONSESH_LAN_SETTINGS=1` opens them to everyone
+  on the home network.
 - **Metadata:** after each scan new videos are filled in from
   - metadata files beside them: a plain JSON file (see `internal/goonsesh/sidecar.go` for the
     fields), yt-dlp's `<video>.info.json`, a Kodi/Jellyfin `<video>.nfo` or `movie.nfo`;
