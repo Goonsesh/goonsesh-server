@@ -69,6 +69,7 @@
             <button type="button" class="btn btn--primary" id="choose-stash">Yes, on this computer</button>
             <button type="button" class="btn btn--primary" id="choose-address">Yes, on a NAS or another computer</button>
             <button type="button" class="btn btn--secondary" id="choose-fresh">No, start with my folders</button>
+            <button type="button" class="btn btn--secondary" id="choose-server">No, I have a Goonsesh Server folder</button>
           </div>
         </div>
 
@@ -120,20 +121,20 @@
             <input type="text" id="browser-input" placeholder="Or paste a folder's path" autocomplete="off" spellcheck="false" aria-label="Folder path">
           </form>
           <div class="picker__actions">
-            <button type="button" class="link" id="browser-cancel">Cancel</button>
             <button type="button" class="btn btn--primary btn--small" id="browser-choose">Use this folder</button>
           </div>
         </div>
         <button type="button" class="link" id="locate-stash" hidden>My Stash library is somewhere else</button>
-        <div class="other-offer" id="other-offer" hidden>
+        <div class="other-choice" id="other-signin" hidden>
+          <p class="text"><strong>Goonsesh Server on another computer?</strong> <button type="button" class="info" id="other-info" aria-expanded="false" aria-controls="other-note" aria-label="What this means">i</button><br><span class="dim">Use its library on this computer too.</span></p>
+          <p class="text dim info-note" id="other-note" hidden>This computer then keeps no library of its own: it plays that computer's videos, and you can use its photos as your screensaver.</p>
+          <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
+        </div>
+        <div class="other-choice" id="other-offer" hidden>
           <p class="text"><strong>Or use the library of your other computer</strong><br><span class="dim">This computer then keeps no library of its own and shows that computer's photos on its screen.</span></p>
           <div class="set-buttons" id="other-libraries"></div>
         </div>
         <p class="error" id="library-error" hidden></p>
-      </div>
-      <div class="actions" id="choice-actions" hidden>
-        <button type="button" class="link link--center" id="other-signin" hidden>I have Goonsesh Server on another computer</button>
-        <button type="button" class="link link--center" id="choose-server">I have a Goonsesh Server folder</button>
       </div>
       <div class="actions" id="address-actions" hidden>
         <button type="submit" form="address-step" class="btn btn--primary" id="address-go">Continue</button>
@@ -222,7 +223,6 @@
         <div class="set-page" data-page="library" hidden>
           <p class="text dim" id="set-library-of" hidden></p>
           <ul class="rows" id="set-folders"></ul>
-          <div id="set-picker-slot"></div>
           <p class="text dim" id="set-nas-note" hidden>Folders are changed in Stash here: Open Stash, then Settings, Library.</p>
           <div class="row-actions" id="set-folder-actions">
             <button type="button" class="pill" id="set-add-folder">Add a folder</button>
@@ -252,8 +252,21 @@
             <li id="set-tv-channel-row" hidden><span>A new TV starts on<small>Switch each TV in GoonseshTV on goonsesh.</small></span><select id="set-tv-channel" aria-label="Channel a new TV starts on"></select></li>
             <li id="set-again-row"><span>Set up again<small>Bring your Stash library over, or start with other folders. You stay signed in.</small></span><button type="button" class="pill" id="set-again">Start</button></li>
             <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
-            <li class="rows__slot" id="set-storage-slot" hidden></li>
           </ul>
+        </div>
+
+        <!-- Pages of a page: the back arrow leads to the one they were opened from. -->
+        <div class="set-page" data-page="folder" id="set-picker-slot" hidden></div>
+        <div class="set-page" data-page="database" hidden>
+          <form class="md-form" id="md-form" novalidate>
+            <label class="field" id="md-endpoint-field"><span>Address</span><input type="text" id="md-endpoint" placeholder="https://…/graphql" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span id="md-key-label">Your key</span><input type="password" id="md-key" autocomplete="off" spellcheck="false"></label>
+            <p class="text dim" id="md-site" hidden></p>
+            <div class="row-actions">
+              <button type="submit" class="pill pill--primary" id="md-add">Add</button>
+            </div>
+          </form>
+          <p class="text dim" id="md-form-note" hidden></p>
         </div>
 
         <div class="set-page" data-page="metadata" hidden>
@@ -265,15 +278,6 @@
           <p class="text dim">Titles, performers, studios and tags for videos that only have a file name. Use your own key; it stays on this computer.</p>
           <ul class="rows" id="md-sources"></ul>
           <div class="row-actions" id="md-offers"></div>
-          <form class="md-form" id="md-form" hidden novalidate>
-            <label class="field" id="md-endpoint-field"><span>Address</span><input type="text" id="md-endpoint" placeholder="https://…/graphql" autocomplete="off" spellcheck="false"></label>
-            <label class="field"><span id="md-key-label">Your key</span><input type="password" id="md-key" autocomplete="off" spellcheck="false"></label>
-            <p class="text dim" id="md-site" hidden></p>
-            <div class="row-actions">
-              <button type="submit" class="pill pill--primary" id="md-add">Add</button>
-              <button type="button" class="pill" id="md-cancel">Cancel</button>
-            </div>
-          </form>
           <p class="text dim" id="md-note" hidden></p>
           <ul class="rows">
             <li><span>Look new videos up by themselves<small>After each scan.</small></span><input type="checkbox" class="switch" id="md-automatic" aria-label="Look new videos up by themselves"></li>

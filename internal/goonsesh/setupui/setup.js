@@ -28,9 +28,9 @@
   let finishing = false;
   let waitingForBrowser = false;
   let view = "home";        // after setup: "home" | "settings"
-  let settingsPage = "";    // the settings' page open: "" (the list) | "library" | "metadata" | "screen" | "computer" | "account"
+  let settingsPage = "";    // the settings' page open: "" (the list) | "library" (> "folder") | "metadata" (> "database") | "screen" | "computer" | "account"
   let metadata = null;      // the Metadata page's state (GET metadata), loaded when it opens
-  let mdAdding = "";        // a known database's id, or "other", while its form is open
+  let mdAdding = "";        // a known database's id, or "other": whose form the "database" page shows
   let mdBusy = "";
   let checked = null;       // what the last look for a newer version found: { update, reached, installing }
   let checking = false;
@@ -244,10 +244,9 @@
     const others = state.otherLibraries || [];
     $("other-offer").hidden = others.length === 0 || mode === "fresh" || mode === "address" || locating || redo;
     // Not signed in yet: which other computers there are is goonsesh's to say.
-    $("other-signin").hidden = state.connected || mode === "fresh" || locating || redo;
+    $("other-signin").hidden = state.connected || mode !== "" || locating || redo;
     renderOtherLibraries(others);
     $("library-choice").hidden = mode !== "" || locating;
-    $("choice-actions").hidden = mode !== "" || locating;
     $("address-step").hidden = mode !== "address";
     $("address-actions").hidden = mode !== "address";
     $("address-key-field").hidden = !needsKey;
@@ -261,8 +260,8 @@
     $("folder-actions").hidden = mode !== "fresh" || locating;
     $("back-to-stash").hidden = !stash || redo;
     $("locate-stash").hidden = mode !== "stash" || !stash || stash.kind !== "stash" || locating;
-    $("nav-back").hidden = locating || (mode === "" && !(again && !noFolders()));
-    $("open-settings").hidden = !noFolders() || mode !== "" || !state.connected;
+    $("nav-back").hidden = !locating && mode === "" && !(again && !noFolders());
+    $("open-settings").hidden = !noFolders() || mode !== "" || !state.connected || locating;
     // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
     const server = !!stash && stash.kind === "goonsesh";
     const remote = !!stash && stash.kind === "remote";
@@ -293,7 +292,7 @@
     box.replaceChildren(...others.map((other) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "btn btn--secondary btn--small";
+      button.className = "btn btn--secondary";
       button.textContent = `Use ${other.name}'s library`;
       button.addEventListener("click", () => finish({ mode: "other", libraryOf: other.id }));
       return button;
@@ -674,7 +673,7 @@
     text("set-hashes-note", home.shareTags && home.fingerprintsPaused ? "Paused on this computer." : "");
 
     // The list, or one page of it.
-    const pages = { library: "Library", metadata: "Tags and metadata", screen: "Screen", computer: "This computer", account: "Account" };
+    const pages = { folder: picking === "move" ? "Move library files" : "Add a folder", database: databaseTitle(), library: "Library", metadata: "Tags and metadata", screen: "Screen", computer: "This computer", account: "Account" };
     text("set-title", pages[settingsPage] || "Settings");
     $("set-menu").hidden = !!settingsPage;
     document.querySelectorAll(".set-page").forEach((page) => { page.hidden = page.dataset.page !== settingsPage; });
@@ -876,8 +875,15 @@
   }
 
   function mdNote(message) {
-    text("md-note", message);
-    $("md-note").hidden = !message;
+    ["md-note", "md-form-note"].forEach((id) => {
+      text(id, message);
+      $(id).hidden = !message;
+    });
+  }
+
+  function databaseTitle() {
+    const offer = ((metadata && metadata.known) || []).find((known) => known.id === mdAdding);
+    return offer ? `Add ${offer.name}` : "Add a database";
   }
 
   async function metadataPost(what, path, body, done) {
@@ -936,7 +942,7 @@
     const added = new Set(sources.map((src) => String(src.endpoint).toLowerCase()));
     const offers = (view.known || []).filter((known) => !added.has(String(known.endpoint).toLowerCase()));
     const box = $("md-offers");
-    const offerKey = offers.map((o) => o.id).join(";") + `#${mdAdding}`;
+    const offerKey = offers.map((o) => o.id).join(";");
     if (box.dataset.key !== offerKey) {
       box.dataset.key = offerKey;
       box.replaceChildren(...[...offers, { id: "other", name: "Another one" }].map((offer) => {
@@ -949,15 +955,14 @@
           $("md-endpoint").value = "";
           $("md-key").value = "";
           mdNote("");
-          renderMetadata();
+          settingsPage = "database";
+          render();
           (offer.id === "other" ? $("md-endpoint") : $("md-key")).focus();
         });
         return button;
       }));
     }
-    $("md-offers").hidden = !!mdAdding;
     const offer = offers.find((known) => known.id === mdAdding);
-    $("md-form").hidden = !mdAdding;
     $("md-endpoint-field").hidden = !!offer;
     text("md-key-label", offer ? `Your ${offer.name} key` : "Your key");
     $("md-site").hidden = !offer;
@@ -1362,7 +1367,7 @@
   // ---- folder picker -----------------------------------------------------
 
   const PICKER_PURPOSE = {
-    settings: "",
+    settings: "Choose a folder with your videos and photos.",
     folder: "Choose a folder with your videos and photos.",
     stash: "Choose the folder that holds Stash's config.yml. Where Stash keeps it:",
     server: "Choose your Goonsesh Server folder. It is used where it is.",
@@ -1371,17 +1376,16 @@
     move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
   };
 
-  // The one folder picker: in the setup's library step, or in the settings' library.
+  // The one folder picker: in the setup's library step, or on a page of its own in the settings.
   function placePicker(purpose) {
-    const slot = purpose === "settings" ? $("set-picker-slot") : purpose === "move" ? $("set-storage-slot") : null;
+    const slot = purpose === "settings" || purpose === "move" ? $("set-picker-slot") : null;
     const home = slot || $("locate-stash").parentNode;
     const picker = $("browser");
     if (picker.parentNode !== home) {
       if (slot) home.append(picker);
       else home.insertBefore(picker, $("locate-stash"));
     }
-    // The move's picker opens right under its Move button, not below the list.
-    $("set-storage-slot").hidden = purpose !== "move";
+    if (slot) settingsPage = "folder";
   }
 
   function pickerError() {
@@ -1437,7 +1441,7 @@
 
   function closePicker() {
     $("browser").hidden = true;
-    $("set-storage-slot").hidden = true;
+    if (settingsPage === "folder") settingsPage = "library";
     render();
   }
 
@@ -1598,7 +1602,6 @@
     const typed = $("browser-input").value.trim();
     if (typed) browse(typed);
   });
-  $("browser-cancel").addEventListener("click", closePicker);
   $("browser-choose").addEventListener("click", () => choose());
   // The folder in `browsing` is the one: from the list's "Use this folder" or the system's dialog.
   async function choose() {
@@ -1666,6 +1669,7 @@
   $("continue").addEventListener("click", () => finish({ mode: "fresh", folders, photos: $("with-photos").checked, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
   $("open-library").addEventListener("click", () => openExternal("library"));
   $("open-settings").addEventListener("click", () => {
+    $("browser").hidden = true; // a folder picker left open
     view = view === "settings" ? "home" : "settings";
     settingsPage = "";
     if (view === "settings") {
@@ -1675,6 +1679,11 @@
     render();
   });
   $("nav-back").addEventListener("click", () => {
+    if (!$("browser").hidden) {
+      $(pickerError()).hidden = true;
+      closePicker();
+      return;
+    }
     if (wantSignIn && state && !state.setupDone) {
       wantSignIn = false;
       waitingForBrowser = false;
@@ -1686,14 +1695,20 @@
         chosen = true;
       }
     } else if (view === "settings" && settingsPage) {
-      settingsPage = "";
+      if (settingsPage === "database") mdNote("");
+      settingsPage = settingsPage === "database" ? "metadata" : "";
       $("set-error").hidden = true;
     } else {
       view = "home";
     }
     render();
   });
-  $("other-signin").addEventListener("click", () => { wantSignIn = true; render(); });
+  $("other-signin-go").addEventListener("click", () => { wantSignIn = true; render(); });
+  $("other-info").addEventListener("click", (event) => {
+    const open = $("other-note").hidden;
+    $("other-note").hidden = !open;
+    event.currentTarget.setAttribute("aria-expanded", String(open));
+  });
   $("home-stop").addEventListener("click", async () => {
     stopping = true;
     render();
@@ -1749,7 +1764,6 @@
     render();
     window.scrollTo(0, 0);
   }));
-  $("md-cancel").addEventListener("click", () => { mdAdding = ""; renderMetadata(); });
   $("md-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const offer = ((metadata && metadata.known) || []).find((known) => known.id === mdAdding);
@@ -1758,6 +1772,8 @@
     if (!endpoint || !apiKey) return;
     metadataPost("add", "metadata/sources", { endpoint, apiKey }, () => {
       mdAdding = "";
+      if (settingsPage === "database") settingsPage = "metadata";
+      render();
       mdNote("Added. Your videos are being looked up now.");
     });
   });

@@ -339,8 +339,9 @@ h2 {
 /* The answers stand right under their question; another computer's library is a way of its own,
    under a line. */
 .answers { display: flex; flex-direction: column; gap: 8px; }
-.other-offer { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
-.other-offer .text { margin: 0; }
+.other-choice { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.other-choice .text, .other-choice .set-buttons { margin: 0; }
+.other-choice .info-note { font-size: 0.85rem; line-height: 1.45; }
 #stash-moved { margin-bottom: 16px; }
 #locate-stash { display: block; margin-top: 12px; }
 
@@ -370,7 +371,6 @@ h2 {
 #set-folders small { overflow-wrap: anywhere; }
 .pill--danger { border-color: rgba(214, 53, 82, 0.4); color: var(--danger); }
 .pill--danger:hover { border-color: var(--danger); background: rgba(214, 53, 82, 0.08); }
-#set-picker-slot .picker { margin-top: 12px; }
 
 /* The share switch right under "Library files": one list to the eye. */
 .storage-step:not([hidden]) + .share-step li:first-child { border-top: none; }
