@@ -23,6 +23,7 @@ func (l *coverLibrary) clip(galleryID, width, height int, seconds float64) int {
 	l.write(func(ctx context.Context) error {
 		file := &models.VideoFile{BaseFile: l.base("clip" + strconv.Itoa(l.counter) + ".mp4"), Width: width, Height: height,
 			Format: "mp4", VideoCodec: "h264", Duration: seconds, FrameRate: 30, BitRate: 1000}
+		file.Size = 123456
 		if err := l.repo.File.Create(ctx, file); err != nil {
 			return err
 		}
@@ -95,6 +96,9 @@ func TestGoonseshGalleryClips(t *testing.T) {
 		clipsByAlbum := map[int]int{}
 		for _, album := range body.Galleries {
 			clipsByAlbum[album.ID] = album.ClipCount
+			if album.ID == gallery && album.Size != 123456 {
+				t.Errorf("album size: got %d, want 123456", album.Size)
+			}
 		}
 		if len(body.Galleries) != 2 || clipsByAlbum[gallery] != 1 || clipsByAlbum[clipsOnly] != 2 {
 			t.Errorf("%s: %s", name, w.Body.String())
@@ -110,5 +114,14 @@ func TestGoonseshGalleryClips(t *testing.T) {
 	goonseshGalleryHandler(lib.repo).ServeHTTP(w, req)
 	if !strings.Contains(w.Body.String(), `"clipCount":1`) || !strings.Contains(w.Body.String(), `"clip":true`) {
 		t.Errorf("gallery page: %s", w.Body.String())
+	}
+
+	// Only the clip has a nonzero file size in this fixture.
+	req.URL.RawQuery = "per_page=1&page=2"
+	w = httptest.NewRecorder()
+	goonseshGalleryHandler(lib.repo).ServeHTTP(w, req)
+	var page goonseshGallery
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Images) != 1 || page.Size != 123456 {
+		t.Errorf("one page should report all 123456 bytes: %s", w.Body.String())
 	}
 }

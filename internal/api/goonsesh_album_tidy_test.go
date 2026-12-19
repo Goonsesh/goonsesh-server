@@ -69,7 +69,7 @@ func TestAChosenAlbumCover(t *testing.T) {
 
 	var first []int
 	lib.write(func(ctx context.Context) error {
-		first, _ = goonseshAlbumPreview(ctx, lib.repo, album)
+		first, _, _ = goonseshAlbumPreview(ctx, lib.repo, album)
 		return nil
 	})
 	if len(first) == 0 || first[0] != photos[0] {
@@ -79,7 +79,7 @@ func TestAChosenAlbumCover(t *testing.T) {
 	var chosen []int
 	var total int
 	lib.write(func(ctx context.Context) error {
-		chosen, total = goonseshAlbumPreview(ctx, lib.repo, album)
+		chosen, total, _ = goonseshAlbumPreview(ctx, lib.repo, album)
 		return nil
 	})
 	if total != 3 || len(chosen) != 3 || chosen[0] != photos[2] || chosen[1] == photos[2] || chosen[2] == photos[2] {

@@ -85,8 +85,17 @@ func goonseshGalleryMetaFor(ctx context.Context, repo models.Repository, g *mode
 			}
 		}
 	}
-	if _, n, err := goonseshGalleryImages(ctx, repo, g.ID, 1, 1); err == nil {
-		out.ImageCount = n
+	// Storage describes the entire album, independent of photo filters and pagination.
+	zero := 0
+	if totals, err := repo.Image.Query(ctx, models.ImageQueryOptions{
+		QueryOptions: models.QueryOptions{FindFilter: &models.FindFilterType{PerPage: &zero}, Count: true},
+		TotalSize:    true,
+		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
+			Value: []string{strconv.Itoa(g.ID)}, Modifier: models.CriterionModifierIncludes,
+		}},
+	}); err == nil {
+		out.ImageCount = totals.Count
+		out.Size = int64(totals.TotalSize)
 	}
 	if out.ImageCount > 0 {
 		out.ClipCount = goonseshGalleryClipCount(ctx, repo, g.ID)

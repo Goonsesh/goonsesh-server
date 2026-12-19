@@ -62,6 +62,7 @@ type goonseshGallery struct {
 	Studio     *goonseshRef           `json:"studio,omitempty"`
 	Cast       []goonseshRef          `json:"cast"`
 	ImageCount int                    `json:"imageCount"`
+	Size       int64                  `json:"size,omitempty"`
 	ClipCount  int                    `json:"clipCount,omitempty"` // of ImageCount, how many are clips
 	Images     []goonseshGalleryImage `json:"images"`
 	Page       int                    `json:"page,omitempty"`
@@ -247,6 +248,7 @@ type goonseshAlbum struct {
 	Date         string        `json:"date,omitempty"`
 	Studio       *goonseshRef  `json:"studio,omitempty"`
 	ImageCount   int           `json:"imageCount"`
+	Size         int64         `json:"size,omitempty"`
 	ClipCount    int           `json:"clipCount,omitempty"`  // of ImageCount, how many are clips
 	CoverImage   int           `json:"coverImage,omitempty"` // the first picture, for the card
 	// Up to goonseshAlbumPreviewSize pictures from across the album, the cover first: the card's
@@ -299,7 +301,7 @@ const goonseshAlbumPreviewSize = 5
 
 // goonseshAlbumPreview is an album's card slideshow: its pictures in order, as ids only, and of
 // them the first and others evenly spread to the end — the whole album, not its first page.
-func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID int) ([]int, int) {
+func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID int) ([]int, int, int64) {
 	sort, direction := "path", models.SortDirectionEnumAsc
 	all := -1
 	result, err := repo.Image.Query(ctx, models.ImageQueryOptions{
@@ -307,12 +309,13 @@ func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID
 			FindFilter: &models.FindFilterType{PerPage: &all, Sort: &sort, Direction: &direction},
 			Count:      true,
 		},
+		TotalSize: true,
 		ImageFilter: &models.ImageFilterType{Galleries: &models.MultiCriterionInput{
 			Value: []string{strconv.Itoa(galleryID)}, Modifier: models.CriterionModifierIncludes,
 		}},
 	})
 	if err != nil || len(result.IDs) == 0 {
-		return nil, 0
+		return nil, 0, 0
 	}
 	n := len(result.IDs)
 	out := []int{}
@@ -330,7 +333,7 @@ func goonseshAlbumPreview(ctx context.Context, repo models.Repository, galleryID
 		}
 		last = at
 	}
-	return out, result.Count
+	return out, result.Count, int64(result.TotalSize)
 }
 
 // goonseshGalleryCover makes one of the album's pictures the one its card shows ({"imageId": 12};
@@ -463,7 +466,8 @@ func goonseshAlbums(repo models.Repository) http.HandlerFunc {
 					continue
 				}
 				album := goonseshAlbumCard(ctx, repo, g)
-				if preview, n := goonseshAlbumPreview(ctx, repo, g.ID); len(preview) > 0 {
+				if preview, n, size := goonseshAlbumPreview(ctx, repo, g.ID); len(preview) > 0 {
+					album.Size = size
 					album.ImageCount, album.CoverImage, album.PreviewImages = n, preview[0], preview
 					album.ClipCount = goonseshGalleryClipCount(ctx, repo, g.ID)
 				}
