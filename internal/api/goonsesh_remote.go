@@ -224,8 +224,27 @@ func goonseshRemoteError(err error) (kind, message string) {
 		return remote.Kind, "This Stash has a password. Enter its API key: in Stash, open Settings, then Security."
 	case goonsesh.RemoteWrongKey:
 		return remote.Kind, "Stash didn't take this API key. Copy it again from Stash: Settings, then Security."
+	case goonsesh.RemoteNoRoom:
+		return remote.Kind, "Not enough space: " + remote.Err.Error() + "."
 	case goonsesh.RemoteRefused:
 		return remote.Kind, "Stash doesn't let this computer in. Set a username and password in Stash (Settings, then Security) and use its API key here."
 	}
 	return goonsesh.RemoteUnreachable, "Nothing answers at this address. Is Stash running, and is this computer on the same network?"
+}
+
+// goonseshCopyError is why the library did not come over, for the member; the details are logged.
+func goonseshCopyError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	logger.Warnf("[goonsesh] bringing the library over: %v", err)
+	var remote *goonsesh.RemoteStashError
+	switch {
+	case errors.As(err, &remote):
+		_, message := goonseshRemoteError(err)
+		return errors.New(message)
+	case goonsesh.IsNoSpace(err):
+		return errors.New("The drive is full. Make some room, then try again.")
+	}
+	return errors.New("Your library didn't come over from Stash. Is it still running there? Then try again.")
 }

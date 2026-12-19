@@ -106,18 +106,18 @@ func stashConfigsIn(dir string) []string {
 }
 
 // stashConfigCandidates are where Stash keeps its config: the folder the member chose, Stash's own
-// STASH_CONFIG_FILE, then ~/.stash. GOONSESH_STASH_CONFIG points the search somewhere else alone
-// (tests).
+// STASH_CONFIG_FILE, then ~/.stash. GOONSESH_STASH_CONFIG points the search of what nobody chose
+// somewhere else alone (tests).
 func stashConfigCandidates() []string {
-	if v := os.Getenv("GOONSESH_STASH_CONFIG"); v != "" {
-		return []string{v}
-	}
 	var out []string
 	stashLocationMu.RLock()
 	if stashLocation != "" {
 		out = append(out, stashConfigsIn(stashLocation)...)
 	}
 	stashLocationMu.RUnlock()
+	if v := os.Getenv("GOONSESH_STASH_CONFIG"); v != "" {
+		return append(out, v)
+	}
 	if v := os.Getenv("STASH_CONFIG_FILE"); v != "" {
 		out = append(out, v)
 	}

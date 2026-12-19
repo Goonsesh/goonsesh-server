@@ -42,6 +42,7 @@ const (
 	RemoteNeedsKey    = "needsKey"    // Stash asks for a password: its API key is needed
 	RemoteWrongKey    = "wrongKey"    // the key was not taken
 	RemoteRefused     = "refused"     // Stash lets no one in from this network
+	RemoteNoRoom      = "noRoom"      // the library does not fit on this computer's drive
 )
 
 // RemoteStashError says which of these it was, for the setup to show.
@@ -443,7 +444,7 @@ func (s *RemoteStash) CopyDatabase(ctx context.Context, dest string, progress fu
 	}
 	total := max(res.ContentLength, 0)
 	if free := FreeBytes(filepath.Dir(dest)); free >= 0 && total > 0 && free < total+200<<20 {
-		return fmt.Errorf("not enough space: the library needs %s, the drive has %s free", HumanBytes(total+200<<20), HumanBytes(free))
+		return &RemoteStashError{Kind: RemoteNoRoom, Err: fmt.Errorf("the library needs %s, the drive has %s free", HumanBytes(total+200<<20), HumanBytes(free))}
 	}
 	part := dest + ".part"
 	defer os.Remove(part)

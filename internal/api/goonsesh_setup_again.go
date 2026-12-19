@@ -106,7 +106,7 @@ func copyGoonseshImport(ctx context.Context, plan *goonseshImportPlan, dest stri
 			}
 			goonseshSetupWork.say("Bringing your library over…", part)
 		}); err != nil {
-			return err
+			return goonseshCopyError(ctx, err)
 		}
 		// What came, not what Stash said of itself before: it may have been updated since.
 		came := *plan.install

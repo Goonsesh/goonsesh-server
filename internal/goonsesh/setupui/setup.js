@@ -514,7 +514,7 @@
       ? "Running, but goonsesh can't be reached"
       : state.ownerName ? `Running, connected as @${state.ownerName}` : "Running and connected");
 
-    const problem = (state.setupError && state.setupError !== seenError ? `Setting up didn't work: ${state.setupError}` : "")
+    const problem = (state.setupError && state.setupError !== seenError ? `Setting up didn't work, your library is as it was. ${state.setupError}` : "")
       || (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
     $("home-problem").hidden = !problem;
     if (problem) text("home-problem", problem);
