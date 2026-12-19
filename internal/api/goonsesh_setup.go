@@ -324,7 +324,9 @@ func (s *Server) goonseshSetupState(agent *goonsesh.Agent) http.HandlerFunc {
 			"job":            currentSetupJob(mgr),
 			// The setup works in the background (goonsesh_setup_work.go), whether it can be stopped
 			// now, and why the last one did not work.
-			"settingUp":  goonseshSetupWork.active(),
+			"settingUp": goonseshSetupWork.active(),
+			// Set up again: the library that is in use is not the new one yet.
+			"preparing":  goonseshBoard.isPaused(),
 			"canStop":    goonseshSetupWork.stoppable(),
 			"setupError": goonseshSetupWork.failure(),
 			// This window may change the library: its folders, and set it up again.
@@ -806,7 +808,7 @@ func finishGoonseshAgain(w http.ResponseWriter, mgr *manager.Manager, in setupFi
 	refuse := func(status int, message string) {
 		writeGoonseshJSON(w, status, map[string]string{"error": message})
 	}
-	var run func(ctx context.Context) error
+	var prepare, after func(ctx context.Context) error
 	switch in.Mode {
 	case "fresh":
 		if len(in.Folders) == 0 {
@@ -826,10 +828,10 @@ func finishGoonseshAgain(w http.ResponseWriter, mgr *manager.Manager, in setupFi
 			}
 			in.Folders[i] = usable
 		}
-		run = func(ctx context.Context) error {
-			if err := changeGoonseshFolders(ctx, mgr, in.Folders, in.Photos == nil || *in.Photos); err != nil {
-				return err
-			}
+		prepare = func(ctx context.Context) error {
+			return changeGoonseshFolders(ctx, mgr, in.Folders, in.Photos == nil || *in.Photos)
+		}
+		after = func(context.Context) error {
 			goonseshBoard.startPipeline(mgr)
 			return nil
 		}
@@ -848,12 +850,8 @@ func finishGoonseshAgain(w http.ResponseWriter, mgr *manager.Manager, in setupFi
 			refuse(http.StatusBadRequest, err.Error())
 			return
 		}
-		run = func(ctx context.Context) error {
-			if err := setGoonseshUpAgain(ctx, mgr, plan); err != nil {
-				return err
-			}
-			return afterGoonseshSetup(ctx, mgr, plan)
-		}
+		prepare = func(ctx context.Context) error { return setGoonseshUpAgain(ctx, mgr, plan) }
+		after = func(ctx context.Context) error { return afterGoonseshSetup(ctx, mgr, plan) }
 	default:
 		refuse(http.StatusBadRequest, "Choose how to set up the library.")
 		return
@@ -863,7 +861,17 @@ func finishGoonseshAgain(w http.ResponseWriter, mgr *manager.Manager, in setupFi
 		refuse(http.StatusConflict, "Your library is being updated. Try again in a moment.")
 		return
 	}
-	if !goonseshSetupWork.start("Getting things ready…", run) {
+	// No scan starts by itself until the library is the one the member chose.
+	goonseshBoard.pauseForSetup(true)
+	if !goonseshSetupWork.start("Getting things ready…", func(ctx context.Context) error {
+		err := prepare(ctx)
+		goonseshBoard.pauseForSetup(false)
+		if err != nil {
+			return err
+		}
+		return after(ctx)
+	}) {
+		goonseshBoard.pauseForSetup(false)
 		refuse(http.StatusConflict, "Setup is already running.")
 		return
 	}

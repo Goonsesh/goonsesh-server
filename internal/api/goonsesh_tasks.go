@@ -451,6 +451,12 @@ func (b *goonseshTaskBoard) pauseForSetup(paused bool) {
 	b.paused = paused
 }
 
+func (b *goonseshTaskBoard) isPaused() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.paused
+}
+
 // setBroughtOver: see broughtOver.
 func (b *goonseshTaskBoard) setBroughtOver(on bool) {
 	b.mu.Lock()

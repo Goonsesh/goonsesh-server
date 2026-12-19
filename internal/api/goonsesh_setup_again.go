@@ -139,8 +139,6 @@ func nameGoonseshFolders(database string, plan *goonseshImportPlan) {
 // on the one it had.
 func setGoonseshUpAgain(ctx context.Context, mgr *manager.Manager, plan *goonseshImportPlan) (err error) {
 	cfg := mgr.Config
-	goonseshBoard.pauseForSetup(true)
-	defer goonseshBoard.pauseForSetup(false)
 	goonseshSetupWork.say("Stopping what is running…", -1)
 	if !stopGoonseshLibraryWork(ctx, mgr) {
 		if ctx.Err() != nil {

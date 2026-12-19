@@ -57,7 +57,7 @@
 
     <section class="screen" data-screen="library" hidden>
       <div class="screen__body">
-        <h1>Your library</h1>
+        <h1 id="library-title">Your library</h1>
         <p class="signed-in" id="signed-in"></p>
 
         <div id="other-offer" hidden>
@@ -66,12 +66,20 @@
           <div class="set-buttons" id="other-libraries"></div>
         </div>
 
+        <p class="notice" id="again-note" hidden></p>
+
         <div id="library-choice" hidden>
           <p class="text"><strong>Do you already use Stash?</strong></p>
-          <p class="text dim">Bring your library over. Nothing is scanned or tagged again.</p>
-          <p class="text dim">Stash on another computer? Install Goonsesh Server there.</p>
-          <p class="text dim">Setting up again? Choose your Goonsesh Server folder.</p>
+          <p class="text dim">Your videos, tags, covers and previews come along. Your Stash stays as it is.</p>
         </div>
+
+        <form id="address-step" hidden novalidate>
+          <p class="text"><strong>Where do you open Stash?</strong></p>
+          <p class="text dim">Copy the address from your browser while Stash is open.</p>
+          <label class="field"><span>Address</span><input type="text" id="address-url" placeholder="http://192.168.0.10:9999" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url"></label>
+          <label class="field" id="address-key-field" hidden><span>API key</span><input type="password" id="address-key" autocomplete="off" spellcheck="false"></label>
+          <p class="text dim" id="address-key-note" hidden>In Stash: Settings, Security, API key. It is only used to read your library once.</p>
+        </form>
 
         <div id="stash-offer" hidden>
           <p class="text"><strong id="stash-title">We found your Stash library.</strong><br><span class="dim" id="stash-meta"></span></p>
@@ -84,6 +92,7 @@
           <p class="text" id="stash-copied"><strong>Copied once</strong><br><span class="dim">Keep using the Stash pages you know: Open Stash. Edits in your old Stash won't carry over; new files in your folders show up on their own.</span></p>
           <div id="stash-moved" hidden>
             <p class="text">Where are these folders on this computer?</p>
+            <p class="text dim" id="stash-moved-note" hidden>Videos on a NAS? Open its shared folder on this computer first, then choose it here.</p>
             <ul class="rows" id="stash-missing"></ul>
           </div>
         </div>
@@ -132,8 +141,13 @@
           <p class="text dim info-note" id="other-note" hidden>Sign in with the account your other computer is connected to. This computer then keeps no library of its own: it plays that computer's videos, and you can use its photos as your screensaver.</p>
           <button type="button" class="btn btn--secondary" id="other-signin-go">Sign in to use it</button>
         </div>
-        <button type="button" class="btn btn--primary" id="choose-stash">Yes, bring my library over</button>
-        <button type="button" class="btn btn--secondary" id="choose-fresh">No, choose my folders</button>
+        <button type="button" class="btn btn--primary" id="choose-stash">Yes, on this computer</button>
+        <button type="button" class="btn btn--primary" id="choose-address">Yes, on a NAS or another computer</button>
+        <button type="button" class="btn btn--secondary" id="choose-fresh">No, start with my folders</button>
+        <button type="button" class="link link--center" id="choose-server">I have a Goonsesh Server folder</button>
+      </div>
+      <div class="actions" id="address-actions" hidden>
+        <button type="button" class="btn btn--primary" id="address-go">Continue</button>
       </div>
       <div class="actions" id="stash-actions" hidden>
         <button type="button" class="btn btn--primary" id="use-stash">Use my Stash library</button>
@@ -150,6 +164,9 @@
         <h1>Setting up</h1>
         <p class="text dim" id="job-text">Getting things ready…</p>
         <div class="bar"><div class="bar__fill" id="job-bar"></div></div>
+      </div>
+      <div class="actions" id="working-actions" hidden>
+        <button type="button" class="btn btn--secondary" id="working-stop">Stop</button>
       </div>
     </section>
 
@@ -217,7 +234,8 @@
           <p class="text dim" id="set-library-of" hidden></p>
           <ul class="rows" id="set-folders"></ul>
           <div id="set-picker-slot"></div>
-          <div class="row-actions">
+          <p class="text dim" id="set-nas-note" hidden>Folders are changed in Stash here: Open Stash, then Settings, Library.</p>
+          <div class="row-actions" id="set-folder-actions">
             <button type="button" class="pill" id="set-add-folder">Add a folder</button>
             <button type="button" class="pill" id="set-use-other" hidden></button>
           </div>
@@ -243,6 +261,7 @@
               </div>
             </li>
             <li id="set-tv-channel-row" hidden><span>A new TV starts on<small>Switch each TV in GoonseshTV on goonsesh.</small></span><select id="set-tv-channel" aria-label="Channel a new TV starts on"></select></li>
+            <li id="set-again-row"><span>Set up again<small>Bring your Stash library over, or start with other folders. You stay signed in, and the library you have now is kept.</small></span><button type="button" class="pill" id="set-again">Start</button></li>
             <li id="set-storage-row"><span>Library files<small id="set-storage-note"></small></span><button type="button" class="pill" id="set-storage">Move</button></li>
             <li class="rows__slot" id="set-storage-slot" hidden></li>
           </ul>

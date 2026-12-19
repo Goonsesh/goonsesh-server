@@ -476,3 +476,8 @@ h2 {
 
 .set-https-list { margin: 6px 0 0; padding: 0; list-style: none; font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; user-select: text; }
 #set-https-more summary { cursor: pointer; margin-top: 4px; }
+
+/* The three answers to the first question, and the quiet fourth under them. */
+.link--center { align-self: center; padding: 6px 0 0; }
+#again-note { margin: 0 0 16px; }
+.rows li small.warn { color: var(--danger); }

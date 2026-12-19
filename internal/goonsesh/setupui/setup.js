@@ -12,13 +12,19 @@
   const POLL_MS = 2000;
 
   let state = null;
-  let mode = "";            // "" until chosen | "stash" | "fresh"
+  let mode = "";            // "" until chosen | "address" (a Stash on another computer) | "stash" | "fresh"
   let chosen = false;       // back to the choice by hand: a found Stash is not offered again by itself
   let folders = [];         // chosen folders (fresh mode)
   let browsing = "";        // folder picker: current path
   let picking = "folder";   // what the picker is for: "folder" | "stash" | "moved"
   let pickingFor = "";      // "moved": the Stash folder a place is being chosen for
   let moved = {};           // Stash folder → where it is on this computer ("" = left out)
+  let wrongPlace = {};      // Stash folder → the place chosen for it holds none of its videos
+  let again = false;        // the library is set up, and the member sets it up again
+  let againRuns = false;    // … and the server is at it
+  let seenError = "";       // a setup that did not work, read already
+  let asking = false;       // looking for the Stash at the typed address
+  let needsKey = false;     // that Stash has a password
   let finishing = false;
   let waitingForBrowser = false;
   let view = "home";        // after setup: "home" | "settings"
@@ -50,7 +56,11 @@
         };
     const response = await fetch(`/goonsesh/setup/${path}`, init);
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.message || data.error || `HTTP ${response.status}`);
+    if (!response.ok) {
+      const failed = new Error(data.message || data.error || `HTTP ${response.status}`);
+      failed.kind = data.kind || "";
+      throw failed;
+    }
     return data;
   }
 
@@ -97,10 +107,17 @@
 
     $("open-settings").hidden = true;
     $("nav-back").hidden = true;
+    // Setting up again goes on beside the library in use; this screen looks on until it is there.
+    if (againRuns && !state.preparing && !finishing) {
+      againRuns = false;
+      if (!state.setupError) leaveAgain();
+    }
+    if (state.setupDone && state.preparing) return renderWorking();
+    if (state.setupDone && !finishing && (again || noFolders())) return renderLibrary();
     // The library comes first (2026-12-01): folders or Stash need no account, and its scan runs
     // while the member connects it. Only another computer's library needs the account first.
     if (!state.setupDone || finishing) {
-      if (state.job || finishing) return renderWorking();
+      if (state.job || state.settingUp || finishing) return renderWorking();
       if (wantSignIn && !state.connected) {
         $("nav-back").hidden = false;
         return renderConnect(false);
@@ -108,11 +125,54 @@
       wantSignIn = false;
       return renderLibrary();
     }
-    if (!state.connected) return renderConnect(true);
+    if (!state.connected) {
+      // Back to the first question: the wrong folders are noticed while their scan runs.
+      $("nav-back").hidden = !state.canManage;
+      return renderConnect(true);
+    }
 
     $("open-settings").hidden = false;
     $("nav-back").hidden = view !== "settings";
     return view === "settings" ? renderSettings() : renderHome();
+  }
+
+  // A library without a folder is not set up: the first question again (not while the settings are
+  // open, and not where this window may not change it).
+  function noFolders() {
+    const home = state && state.setupDone ? state.home : null;
+    return !!home && !home.folders && !home.libraryOf && !!state.canManage && view !== "settings";
+  }
+
+  function inSetup() {
+    return !!state && (!state.setupDone || again || noFolders());
+  }
+
+  function startAgain() {
+    again = true;
+    mode = "";
+    chosen = true;
+    folders = [];
+    moved = {};
+    wrongPlace = {};
+    view = "home";
+    settingsPage = "";
+    readError();
+    loadLibFolders();
+    refresh();
+  }
+
+  function leaveAgain() {
+    again = false;
+    mode = "";
+    folders = [];
+    moved = {};
+    wrongPlace = {};
+  }
+
+  // What went wrong is read once the member goes on.
+  function readError() {
+    seenError = (state && state.setupError) || "";
+    $("library-error").hidden = true;
   }
 
   // Signing in: before the library (for another computer's) or after it, with its scan beside.
@@ -132,39 +192,80 @@
     const job = afterSetup ? state.job : null;
     $("connect-job").hidden = !job;
     if (job) {
-      text("connect-job-text", job.description);
+      text("connect-job-text", jobText(job));
       bar("connect-job-bar", job.progress >= 0 ? job.progress : 0.04);
     }
     return show("connect");
   }
 
+  // What runs, in a sentence. A library that was just brought over is there already, whatever still
+  // runs: a bare "scanning" read as if every video were tagged from the start.
+  function jobText(job) {
+    const home = (state && state.home) || {};
+    const count = (state && state.sceneCount) || 0;
+    if (!home.broughtOver || !count) return job.description;
+    const here = count === 1 ? "Your video and its tags are here." : `Your ${count.toLocaleString()} videos and tags are here.`;
+    return `${here} ${job.description.startsWith("Looking for new") ? "Checking for new files." : job.description}`;
+  }
+
+  // Above the first question: what setting up again does to the library in use.
+  function againNote() {
+    if (!again && !noFolders()) return "";
+    if (mode === "fresh") {
+      const kept = new Set(folders);
+      return (libFolders || []).some((folder) => !kept.has(folder.path))
+        ? "Videos in folders you take out leave the library, with their tags. The files stay on the disk."
+        : "";
+    }
+    return again && !noFolders() ? "The library you have now is kept until the new one is ready." : "";
+  }
+
   function renderLibrary() {
-    $("signed-in").hidden = !state.connected;
+    const redo = again || noFolders();
+    text("library-title", redo && !noFolders() ? "Set up again" : "Your library");
+    const note = againNote();
+    text("again-note", note);
+    $("again-note").hidden = !note;
+    const failed = state.setupError && state.setupError !== seenError ? state.setupError : "";
+    if (failed) {
+      text("library-error", failed);
+      $("library-error").hidden = false;
+    }
+    $("signed-in").hidden = !state.connected || redo;
     text("signed-in", state.ownerName ? `✓ Signed in as @${state.ownerName}` : "✓ Signed in");
     const stash = state.stash;
     // A Stash that was found is offered at once. Without one the member is asked first: the way to
     // bring a library over was a small link under the folder list, and nobody saw it.
-    if (!mode && stash && !chosen) mode = "stash";
+    if (!mode && stash && !chosen && !redo) mode = "stash";
     const locating = !$("browser").hidden;
 
     // Another computer of the member keeps a library: this one may use it instead of its own.
     const others = state.otherLibraries || [];
-    $("other-offer").hidden = others.length === 0 || mode === "fresh" || locating;
+    $("other-offer").hidden = others.length === 0 || mode === "fresh" || mode === "address" || locating || redo;
     // Not signed in yet: which other computers there are is goonsesh's to say.
-    $("other-signin").hidden = state.connected || mode === "fresh" || locating;
+    $("other-signin").hidden = state.connected || mode === "fresh" || locating || redo;
     renderOtherLibraries(others);
     $("library-choice").hidden = mode !== "" || locating;
     $("choice-actions").hidden = mode !== "" || locating;
-    $("stash-offer").hidden = mode !== "stash";
-    $("stash-actions").hidden = mode !== "stash";
+    $("address-step").hidden = mode !== "address";
+    $("address-actions").hidden = mode !== "address";
+    $("address-key-field").hidden = !needsKey;
+    $("address-key-note").hidden = !needsKey;
+    $("address-go").disabled = asking;
+    text("address-go", asking ? "Looking for Stash…" : "Continue");
+    $("stash-offer").hidden = mode !== "stash" || !stash;
+    $("stash-actions").hidden = mode !== "stash" || !stash;
     $("folders-step").hidden = mode !== "fresh";
     $("folder-actions").hidden = mode !== "fresh";
-    $("back-to-stash").hidden = !stash;
-    // Another library than this one: back (top left) to the choice, "Yes, bring my library over".
-    $("locate-stash").hidden = true;
-    $("nav-back").hidden = mode === "" || locating;
+    $("back-to-stash").hidden = !stash || redo;
+    $("locate-stash").hidden = mode !== "stash" || !stash || stash.kind !== "stash" || locating;
+    $("nav-back").hidden = locating || (mode === "" && !(again && !noFolders()));
+    $("open-settings").hidden = !noFolders() || mode !== "" || !state.connected;
     // A Goonsesh Server folder (an earlier install, another computer) is used where it is.
     const server = !!stash && stash.kind === "goonsesh";
+    const remote = !!stash && stash.kind === "remote";
+    $("stash-moved-note").hidden = !remote;
+    $("start-fresh").hidden = redo;
     text("stash-title", server ? "We found your Goonsesh Server library." : "We found your Stash library.");
     $("stash-facts").hidden = server;
     $("stash-copied").hidden = server;
@@ -179,7 +280,7 @@
       renderMoved(stash);
     }
     renderFolders();
-    renderStorageStep(locating);
+    renderStorageStep(locating, redo);
     show("library");
   }
 
@@ -209,7 +310,11 @@
       span.textContent = folder.path;
       const now = document.createElement("small");
       const place = moved[folder.path];
-      now.textContent = place === undefined ? "Not found on this computer" : place === "" ? "Left out" : `Here: ${place}`;
+      now.textContent = place === undefined ? "Not found on this computer"
+        : place === "" ? "Left out"
+        : wrongPlace[folder.path] ? `Its videos are not in ${place}. Is that the right folder?`
+        : `Here: ${place}`;
+      now.classList.toggle("warn", !!place && !!wrongPlace[folder.path]);
       span.append(now);
       const choose = document.createElement("button");
       choose.type = "button";
@@ -262,10 +367,11 @@
   }
 
   // The setup: the files go to the data folder unless the member picks another place.
-  function renderStorageStep(locating) {
-    $("storage-step").hidden = mode === "" || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
+  function renderStorageStep(locating, redo) {
+    const choosing = mode === "stash" || mode === "fresh";
+    $("storage-step").hidden = !choosing || redo || locating || (mode === "stash" && !!state.stash && state.stash.kind === "goonsesh");
     // This computer's own choice (chosen here, not on goonsesh.com's connect page): only with a library.
-    $("share-step").hidden = mode === "" || locating;
+    $("share-step").hidden = !choosing || redo || locating;
     text("storage-where", placeText(storageChoice || state.storage));
   }
 
@@ -281,6 +387,7 @@
         : `Couldn't move them: ${storage.error} They stay in ${storage.path}.`;
     }
     text("set-storage-note", note);
+    $("set-storage").hidden = !state.canManage;
     $("set-storage").disabled = moving;
     $("set-storage").textContent = moving ? "Moving…" : "Move";
   }
@@ -288,6 +395,9 @@
   function renderWorking() {
     const job = state.job;
     text("job-text", job ? job.description : "Getting things ready…");
+    $("working-actions").hidden = finishing || !state || !state.canStop;
+    $("working-stop").disabled = stopping;
+    text("working-stop", stopping ? "Stopping…" : "Stop");
     const hasProgress = job && job.progress >= 0;
     $("job-bar").style.width = hasProgress ? `${Math.round(job.progress * 100)}%` : "8%";
     show("working");
@@ -404,7 +514,8 @@
       ? "Running, but goonsesh can't be reached"
       : state.ownerName ? `Running, connected as @${state.ownerName}` : "Running and connected");
 
-    const problem = (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
+    const problem = (state.setupError && state.setupError !== seenError ? `Setting up didn't work: ${state.setupError}` : "")
+      || (home.problems || []).map((key) => PROBLEMS[key]).find(Boolean);
     $("home-problem").hidden = !problem;
     if (problem) text("home-problem", problem);
 
@@ -441,7 +552,7 @@
       : home.nextScanAt ? `Next ${relative(home.nextScanAt)}` : "");
 
     const job = state.job;
-    text("home-job", job ? job.description
+    text("home-job", job ? jobText(job)
       : home.stoppedAt ? "Stopped. Scan now starts it again."
       : "Nothing to do. New videos are picked up with the next scan.");
     $("home-stop").hidden = !job || !home.working;
@@ -713,6 +824,13 @@
             text("set-error", error.message);
             $("set-error").hidden = false;
           }
+          // The last one: the first question comes back.
+          if ((libFolders || []).length <= 1) {
+            view = "home";
+            settingsPage = "";
+            mode = "";
+            chosen = true;
+          }
           loadLibFolders();
           refresh();
         }));
@@ -721,6 +839,12 @@
       }));
     }
     text("set-add-folder", libraryOf ? "Use folders on this computer" : "Add a folder");
+    // A server without a window of its own: its folders are changed in Stash, behind its password.
+    const manage = !!(state && state.canManage);
+    $("set-folder-actions").hidden = !manage;
+    $("set-nas-note").hidden = manage || !!libraryOf;
+    $("set-again-row").hidden = !manage;
+    $("set-disconnect").hidden = !manage;
 
     // Another computer of the member keeps a library: this one may use that one instead of its own.
     const sc = screenState;
@@ -1239,7 +1363,8 @@
   const PICKER_PURPOSE = {
     settings: "",
     folder: "",
-    stash: "Choose the folder that holds Stash's config.yml, or your Goonsesh Server folder. Where Stash keeps it:",
+    stash: "Choose the folder that holds Stash's config.yml. Where Stash keeps it:",
+    server: "Choose your Goonsesh Server folder. It is used where it is.",
     moved: "",
     storage: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
     move: "Pick a drive or folder with space. A Goonsesh Server folder goes in it.",
@@ -1265,7 +1390,8 @@
   // The title of the system's folder dialog, by what the folder is for.
   function pickTitle(purpose) {
     switch (purpose) {
-      case "stash": return "Choose your Stash folder or Goonsesh Server folder";
+      case "stash": return "Choose your Stash folder";
+      case "server": return "Choose your Goonsesh Server folder";
       case "storage":
       case "move": return "Choose where your library's files go";
       case "moved": return `Where is ${pickingFor} on this computer?`;
@@ -1377,10 +1503,12 @@
 
   async function finish(body) {
     finishing = true;
-    $("library-error").hidden = true;
+    readError();
     render();
+    const redo = again || noFolders();
     try {
-      await api("finish", body);
+      await api("finish", redo ? { ...body, again: true } : body);
+      againRuns = redo;
     } catch (error) {
       finishing = false;
       text("library-error", error.message);
@@ -1394,8 +1522,70 @@
   }
 
   $("signin-form").addEventListener("submit", signIn);
-  $("choose-stash").addEventListener("click", () => openPicker("stash"));
-  $("choose-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
+  // A library was found or pointed at: show what comes along.
+  function takeStash(stash) {
+    state.stash = stash;
+    moved = {};
+    wrongPlace = {};
+    mode = "stash";
+    chosen = true;
+  }
+
+  // "Yes, on this computer": what Stash left in its usual places, else the member says where.
+  $("choose-stash").addEventListener("click", async () => {
+    readError();
+    const found = await api("stash", {}).catch(() => null);
+    if (found && found.stash) {
+      takeStash(found.stash);
+      render();
+      return;
+    }
+    openPicker("stash");
+  });
+  $("choose-address").addEventListener("click", () => {
+    readError();
+    mode = "address";
+    render();
+    $("address-url").focus();
+  });
+  async function askStash(event) {
+    if (event) event.preventDefault();
+    const address = $("address-url").value.trim();
+    if (!address || asking) return;
+    asking = true;
+    readError();
+    render();
+    try {
+      const found = await api("stash", { address, apiKey: needsKey ? $("address-key").value.trim() : "" });
+      takeStash(found.stash);
+    } catch (error) {
+      const first = error.kind === "needsKey" && !needsKey;
+      needsKey = needsKey || error.kind === "needsKey" || error.kind === "wrongKey";
+      text("library-error", first ? "This Stash has a password, so it needs its API key." : error.message);
+      $("library-error").hidden = false;
+    }
+    asking = false;
+    render();
+    if (mode === "address" && needsKey) $("address-key").focus();
+  }
+  $("address-step").addEventListener("submit", askStash);
+  $("address-go").addEventListener("click", askStash);
+  $("choose-server").addEventListener("click", () => openPicker("server"));
+  $("choose-fresh").addEventListener("click", () => {
+    readError();
+    mode = "fresh";
+    // Setting up again starts with the folders there are.
+    if ((again || noFolders()) && !folders.length) folders = (libFolders || []).map((folder) => folder.path);
+    render();
+  });
+  $("set-again").addEventListener("click", startAgain);
+  $("working-stop").addEventListener("click", async () => {
+    stopping = true;
+    render();
+    await api("stop", {}).catch(() => null);
+    stopping = false;
+    refresh();
+  });
   $("start-fresh").addEventListener("click", () => { mode = "fresh"; render(); });
   $("back-to-stash").addEventListener("click", () => { mode = "stash"; render(); });
   $("use-stash").addEventListener("click", () => finish({ mode: "stash", moved, storage: storageChoice ? storageChoice.path : "", shareTags: $("share-tags").checked }));
@@ -1412,12 +1602,10 @@
   // The folder in `browsing` is the one: from the list's "Use this folder" or the system's dialog.
   async function choose() {
     if (!browsing) return;
-    if (picking === "stash") {
+    if (picking === "stash" || picking === "server") {
       try {
         const found = await api("stash", { path: browsing });
-        state.stash = found.stash;
-        moved = {};
-        mode = "stash";
+        takeStash(found.stash);
       } catch (error) {
         text("library-error", error.message);
         $("library-error").hidden = false;
@@ -1456,7 +1644,15 @@
       refresh();
       return;
     } else if (picking === "moved") {
-      moved[pickingFor] = browsing;
+      const folder = pickingFor;
+      moved[folder] = browsing;
+      delete wrongPlace[folder];
+      // Is it the one? A few of its videos are looked for there.
+      api("stash/folder", { folder, path: browsing }).then((look) => {
+        if (moved[folder] !== look.path || !look.of || look.found) return;
+        wrongPlace[folder] = true;
+        render();
+      }).catch(() => null);
     } else if (!folders.includes(browsing)) {
       folders.push(browsing);
     }
@@ -1477,9 +1673,16 @@
     if (wantSignIn && state && !state.setupDone) {
       wantSignIn = false;
       waitingForBrowser = false;
-    } else if (state && !state.setupDone) {
-      mode = "";
-      chosen = true;
+    } else if (inSetup()) {
+      readError();
+      if (mode === "") leaveAgain();
+      else {
+        mode = mode === "stash" && state.stash && state.stash.kind === "remote" ? "address" : "";
+        chosen = true;
+      }
+    } else if (state && !state.connected) {
+      startAgain();
+      return;
     } else if (view === "settings" && settingsPage) {
       settingsPage = "";
       $("set-error").hidden = true;
@@ -1648,7 +1851,7 @@
 
   async function refresh() {
     try {
-      state = await api("state");
+      state = await api(again || noFolders() ? "state?again=1" : "state");
     } catch (error) {
       state = state || null;
     }
