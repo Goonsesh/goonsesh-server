@@ -214,7 +214,8 @@ func chosenStash() *goonsesh.StashInstall {
 func goonseshRemoteError(err error) (kind, message string) {
 	var remote *goonsesh.RemoteStashError
 	if !errors.As(err, &remote) {
-		return "", "Stash answered something unexpected: " + err.Error()
+		// What exactly is in the log; a raw answer of a server says nothing to the member.
+		return "", "Something answers at this address, but its library can't be read. Open Stash there, then try again."
 	}
 	switch remote.Kind {
 	case goonsesh.RemoteNotStash:

@@ -203,7 +203,17 @@ func setGoonseshUpAgain(ctx context.Context, mgr *manager.Manager, plan *goonses
 			restore()
 			return err
 		}
-		root := plan.install.ServerFolderRoot()
+		// The one that is left keeps what its database does not say, to be chosen again as it is. The
+		// data folder's own would go stale beside its config.yml, so it lasts only while it is left.
+		root, dataDir := plan.install.ServerFolderRoot(), config.GoonseshDataDir()
+		if filepath.Base(current) == goonsesh.ServerDatabaseName {
+			if err := goonsesh.WritePreviousLibrary(filepath.Dir(current), goonseshLibrarySettings(cfg, before)); err != nil {
+				logger.Warnf("[goonsesh] noting the previous library's settings: %v", err)
+			}
+		}
+		if filepath.Clean(root) == filepath.Clean(dataDir) {
+			_ = os.Remove(filepath.Join(root, goonsesh.LibraryFileName))
+		}
 		cfg.SetString(config.Database, coming)
 		cfg.SetString(config.Generated, plan.install.GeneratedDir)
 		cfg.SetString(config.Cache, filepath.Join(root, "cache"))

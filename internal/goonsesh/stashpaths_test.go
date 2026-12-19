@@ -27,6 +27,21 @@ func TestStashPathInside(t *testing.T) {
 	}
 }
 
+func TestPlaceBeside(t *testing.T) {
+	for _, c := range [][4]string{
+		{"/data/movies", "/Volumes/Media/Movies", "/data/clips/new", "/Volumes/Media/clips/new"},
+		{"/movies", "/Volumes/movies", "/clips", "/Volumes/clips"},
+		{"/data/movies", "/Volumes/films", "/data/clips", ""},
+		{"/data/movies", "/Volumes/films", "/data/movies/old", "/Volumes/films/old"},
+		{`D:\Media\A`, "/Volumes/Media/a", `D:\Media\B`, "/Volumes/Media/B"},
+		{"/data/movies", "/Volumes/Media/movies", "/elsewhere", ""},
+	} {
+		if got := PlaceBeside(c[0], c[1], c[2]); got != c[3] {
+			t.Errorf("%s is at %s: %s at %q, not %q", c[0], c[1], c[2], got, c[3])
+		}
+	}
+}
+
 func foldersOf(t *testing.T, database string) map[int]string {
 	t.Helper()
 	db, err := sql.Open("sqlite3ex", "file:"+database)
@@ -125,5 +140,24 @@ func TestSamplesSayWhetherAFolderIsTheOne(t *testing.T) {
 	}
 	if found, of := SamplesIn(dir, "/data", samples); found != 0 || of != 2 {
 		t.Errorf("the wrong folder: %d of %d", found, of)
+	}
+}
+
+// The data folder's config.yml names the library in use. When that is another one by now, the folder
+// still stands for the library that is in it.
+func TestAServerFolderIsTheLibraryInIt(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	stashDatabase(t, filepath.Join(dir, ServerDatabaseName))
+	stashDatabase(t, filepath.Join(elsewhere, ServerDatabaseName))
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("database: "+filepath.Join(elsewhere, ServerDatabaseName)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { SetStashLocation("") })
+	install := SetStashLocation(dir)
+	if install == nil || install.Kind != KindServer || install.DatabaseFile != filepath.Join(dir, ServerDatabaseName) {
+		t.Fatalf("%+v", install)
+	}
+	if found := FindStashInstall(); found == nil || found.DatabaseFile != install.DatabaseFile {
+		t.Errorf("found %+v", found)
 	}
 }

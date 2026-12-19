@@ -68,6 +68,33 @@ func SamplesIn(here, folder string, samples []string) (found, of int) {
 	return found, of
 }
 
+// PlaceBeside says where the library's folder `other` should be on this computer, now that `folder` is
+// known to be at `here`: a NAS with "/data/movies" and "/data/clips" is usually one drive. It is ""
+// when the two names say nothing about it.
+func PlaceBeside(folder, here, other string) string {
+	root := folder
+	if isWindowsPath(root) {
+		root = strings.ReplaceAll(root, "\\", "/")
+	}
+	root = strings.TrimRight(root, "/")
+	for {
+		cut := strings.LastIndex(root, "/")
+		name := filepath.Base(here)
+		if cut < 0 || root[cut+1:] == "" || !strings.EqualFold(root[cut+1:], name) {
+			break
+		}
+		root, here = root[:cut], filepath.Dir(here)
+	}
+	if root == "" {
+		root = "/"
+	}
+	rest, ok := stashPathInside(other, root)
+	if !ok || rest == "" {
+		return ""
+	}
+	return filepath.Join(here, filepath.FromSlash(rest))
+}
+
 // Samples are a few video files of one of the library's folders, as the library names them.
 func (s *StashInstall) Samples(ctx context.Context, folder string) []string {
 	if s.Remote != nil {

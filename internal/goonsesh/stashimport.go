@@ -76,22 +76,23 @@ func SetStashLocation(dir string) *StashInstall {
 	if !filepath.IsAbs(dir) {
 		return nil
 	}
-	for _, candidate := range stashConfigsIn(dir) {
-		if install, err := readStashInstall(candidate); err == nil {
-			stashLocationMu.Lock()
-			stashLocation = dir
-			stashLocationMu.Unlock()
-			return install
-		}
-	}
 	// A Goonsesh Server folder: this server's library from an earlier install or another computer.
-	if install, err := readServerFolder(dir); err == nil {
-		stashLocationMu.Lock()
-		stashLocation = dir
-		stashLocationMu.Unlock()
-		return install
+	// Before a config.yml beside it, as FindStashInstall reads it: the one in the data folder names
+	// the library in use, which may be another one by now.
+	install, err := readServerFolder(dir)
+	for _, candidate := range stashConfigsIn(dir) {
+		if err == nil {
+			break
+		}
+		install, err = readStashInstall(candidate)
 	}
-	return nil
+	if err != nil {
+		return nil
+	}
+	stashLocationMu.Lock()
+	stashLocation = dir
+	stashLocationMu.Unlock()
+	return install
 }
 
 // stashConfigsIn: the config file in a folder, or where a folder usually keeps it — the member may

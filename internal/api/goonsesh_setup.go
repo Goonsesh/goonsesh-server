@@ -547,7 +547,8 @@ func goonseshSetupLocateStash(w http.ResponseWriter, r *http.Request) {
 }
 
 // goonseshSetupCheckFolder: POST …/stash/folder {"folder", "path"}: whether the folder the member
-// chose for one of the library's holds its videos, by looking for a few of them there.
+// chose for one of the library's holds its videos, by looking for a few of them there. Then the
+// other folders are usually beside it: those found there are answered too ("beside").
 func goonseshSetupCheckFolder(w http.ResponseWriter, r *http.Request) {
 	if !goonseshMaySetUp(r) {
 		writeGoonseshJSON(w, http.StatusConflict, map[string]string{"error": "This server is already set up."})
@@ -567,12 +568,25 @@ func goonseshSetupCheckFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found, of := 0, 0
+	beside := map[string]string{}
 	if install := chosenStash(); install != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		found, of = goonsesh.SamplesIn(path, in.Folder, install.Samples(ctx, in.Folder))
+		for _, other := range install.Folders {
+			if found == 0 || !other.Missing || other.Path == in.Folder {
+				continue
+			}
+			place, ok := goonseshUsableFolder(goonsesh.PlaceBeside(in.Folder, path, other.Path))
+			if !ok {
+				continue
+			}
+			if there, _ := goonsesh.SamplesIn(place, other.Path, install.Samples(ctx, other.Path)); there > 0 {
+				beside[other.Path] = place
+			}
+		}
 	}
-	writeGoonseshJSON(w, http.StatusOK, map[string]any{"path": path, "found": found, "of": of})
+	writeGoonseshJSON(w, http.StatusOK, map[string]any{"path": path, "found": found, "of": of, "beside": beside})
 }
 
 // --- open -------------------------------------------------------------------------------------

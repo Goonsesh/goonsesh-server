@@ -345,7 +345,7 @@
       remove.textContent = "Remove";
       remove.addEventListener("click", () => {
         folders.splice(index, 1);
-        renderFolders();
+        render();
       });
       li.append(span, remove);
       return li;
@@ -1569,7 +1569,6 @@
     if (mode === "address" && needsKey) $("address-key").focus();
   }
   $("address-step").addEventListener("submit", askStash);
-  $("address-go").addEventListener("click", askStash);
   $("choose-server").addEventListener("click", () => openPicker("server"));
   $("choose-fresh").addEventListener("click", () => {
     readError();
@@ -1649,8 +1648,12 @@
       delete wrongPlace[folder];
       // Is it the one? A few of its videos are looked for there.
       api("stash/folder", { folder, path: browsing }).then((look) => {
-        if (moved[folder] !== look.path || !look.of || look.found) return;
-        wrongPlace[folder] = true;
+        if (moved[folder] !== look.path) return;
+        if (look.of && !look.found) wrongPlace[folder] = true;
+        // The other folders of a NAS are beside it: they need no choosing of their own.
+        Object.entries(look.beside || {}).forEach(([other, place]) => {
+          if (moved[other] === undefined) moved[other] = place;
+        });
         render();
       }).catch(() => null);
     } else if (!folders.includes(browsing)) {
