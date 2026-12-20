@@ -197,6 +197,36 @@ func (p cloudPlan) write(ctx context.Context, to io.Writer) error {
 	return archive.Close()
 }
 
+// putInPlace gives a finished temporary file its name in the library, never over a file that is there
+// already. A hard link refuses that by itself, but exFAT and many network drives have no hard links:
+// there it is looked up first and renamed.
+func putInPlace(tmp, path string) error {
+	// Readable like the files beside it: a temporary file is its owner's alone.
+	_ = os.Chmod(tmp, 0o644)
+	if os.Link(tmp, path) == nil {
+		return nil
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// photos is how many different photos a gallery has: the same one twice is one image with two files
+// in the library.
+func (p cloudPlan) photos() int {
+	seen := map[string]bool{}
+	for _, f := range p.Files {
+		seen[f.SHA256] = true
+	}
+	if seen[""] {
+		return len(p.Files)
+	}
+	return len(seen)
+}
+
 func (p cloudPlan) save(ctx context.Context, repo models.Repository, sid string) (int, error) {
 	album := p.Kind == "gallery"
 	var needed int64
@@ -236,11 +266,13 @@ func (p cloudPlan) save(ctx context.Context, repo models.Repository, sid string)
 		}
 		defer os.Remove(tmp.Name())
 		err = p.write(ctx, tmp)
+		// On the disk itself before anybody is told that the copy is there.
+		syncErr := tmp.Sync()
 		closeErr := tmp.Close()
 		if err != nil {
 			return 0, err
 		}
-		if closeErr != nil || os.Link(tmp.Name(), path) != nil {
+		if syncErr != nil || closeErr != nil || putInPlace(tmp.Name(), path) != nil {
 			return 0, diskError
 		}
 	} else if err != nil {
@@ -263,7 +295,7 @@ func (p cloudPlan) save(ctx context.Context, repo models.Repository, sid string)
 					if err != nil {
 						return err
 					}
-					if count < len(p.Files) {
+					if count < p.photos() {
 						id = 0
 					}
 				}
@@ -349,7 +381,7 @@ func (p cloudPlan) check(ctx context.Context, repo models.Repository) error {
 	if err != nil {
 		return missing
 	}
-	hashes := map[string]int{}
+	hashes := map[string]bool{}
 	for _, local := range files {
 		f, err := local.Open(&file.OsFS{})
 		if err != nil {
@@ -359,7 +391,7 @@ func (p cloudPlan) check(ctx context.Context, repo models.Repository) error {
 		_, err = io.Copy(h, f)
 		f.Close()
 		if err == nil {
-			hashes[hex.EncodeToString(h.Sum(nil))]++
+			hashes[hex.EncodeToString(h.Sum(nil))] = true
 		}
 	}
 	for _, remote := range p.Files {
@@ -370,10 +402,9 @@ func (p cloudPlan) check(ctx context.Context, repo models.Repository) error {
 				return err
 			}
 		}
-		if hashes[digest] == 0 {
+		if !hashes[digest] {
 			return errors.New("Some photos are missing from the original gallery. Add them to that gallery and rescan before removing the cloud copy.")
 		}
-		hashes[digest]--
 	}
 	return nil
 }

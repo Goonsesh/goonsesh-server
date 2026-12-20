@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -81,5 +82,41 @@ func TestCloudFiles(t *testing.T) {
 func TestCloudHistoryReplaysAreIdempotent(t *testing.T) {
 	if dates := missingCloudDates([]time.Time{time.Unix(1, 0)}, []int64{1000, 2000, 2000}); len(dates) != 1 || dates[0].Unix() != 2 {
 		t.Fatal(dates)
+	}
+}
+
+// The same photo twice in a cloud gallery is one image on the computer: waiting for two would never
+// end.
+func TestCloudGalleryCountsDifferentPhotos(t *testing.T) {
+	plan := cloudPlan{Files: []cloudFile{{SHA256: "a"}, {SHA256: "a"}, {SHA256: "b"}}}
+	if n := plan.photos(); n != 2 {
+		t.Fatalf("%d photos", n)
+	}
+	// Not hashed: nothing is known about them, so each of them counts.
+	plan.Files = append(plan.Files, cloudFile{})
+	if n := plan.photos(); n != 4 {
+		t.Fatalf("%d photos with one unknown", n)
+	}
+}
+
+func TestPutInPlaceNeverReplacesAFile(t *testing.T) {
+	dir := t.TempDir()
+	put := func(content string) error {
+		tmp := filepath.Join(dir, ".goonsesh-1.part")
+		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(tmp)
+		return putInPlace(tmp, filepath.Join(dir, "a.mp4"))
+	}
+	if err := put("first"); err != nil {
+		t.Fatal(err)
+	}
+	if put("second") == nil {
+		t.Fatal("a file that was there was replaced")
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "a.mp4"))
+	if err != nil || string(got) != "first" {
+		t.Fatalf("%q %v", got, err)
 	}
 }
