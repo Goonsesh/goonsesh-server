@@ -56,8 +56,10 @@ func GoonseshDefaultConfigFile() string {
 
 // GoonseshScanOptions reads Stash's saved task choices, including explicit
 // false values. The UI saves partial objects. Older installs used defaults.*.
-// If only one task has a choice the other must not silently undo it during
-// the same automatic run. Keep separate choices when both were configured.
+// A scan follows the generate task where it has no choice of its own. The other
+// way round only what a scan was told to make counts: Stash's Tasks page begins
+// with nearly every scan option off and saves the whole set with the first
+// switch, so "off" there would end the previews its generate task still shows as on.
 func (i *Config) GoonseshScanOptions() (scan, generate ScanMetadataOptions) {
 	i.RLock()
 	defer i.RUnlock()
@@ -97,7 +99,7 @@ func (i *Config) GoonseshScanOptions() (scan, generate ScanMetadataOptions) {
 			a = b
 		}
 		if !hasGen {
-			b = a
+			b = a || fallback
 		}
 		return a, b
 	}

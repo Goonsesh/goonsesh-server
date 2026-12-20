@@ -29,6 +29,10 @@ func WallpaperLayout(displays []Display, separate bool) []Display {
 		return displays[:1]
 	}
 	if runtime.GOOS != "darwin" {
+		// More than one picture can span (an 8K screen beside a 4K one): the same photo on each.
+		if _, ok := canvasOf(displays); !ok {
+			return displays[:1]
+		}
 		for i, d := range displays {
 			if d.Bounds.Empty() {
 				return displays[:1]
@@ -73,13 +77,19 @@ func PrepareWallpapers(path string, displays []Display, photos [][]byte) ([]stri
 	return paths, nil
 }
 
-func spanPhotos(displays []Display, photos [][]byte) ([]byte, error) {
+// canvasOf is the desktop the displays cover, and whether one picture can span it. It bounds the
+// memory, even with distant displays or a malformed layout.
+func canvasOf(displays []Display) (image.Rectangle, bool) {
 	var bounds image.Rectangle
 	for _, d := range displays {
 		bounds = bounds.Union(d.Bounds)
 	}
-	// Bound memory even with distant displays or a malformed layout.
-	if bounds.Empty() || bounds.Dx() > 32768 || bounds.Dy() > 32768 || bounds.Dx()*bounds.Dy() > 48_000_000 {
+	return bounds, !bounds.Empty() && bounds.Dx() <= 32768 && bounds.Dy() <= 32768 && bounds.Dx()*bounds.Dy() <= 48_000_000
+}
+
+func spanPhotos(displays []Display, photos [][]byte) ([]byte, error) {
+	bounds, ok := canvasOf(displays)
+	if !ok {
 		return nil, errors.New("desktop layout is too large")
 	}
 	canvas := image.NewRGBA(bounds)

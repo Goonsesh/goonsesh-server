@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"runtime"
 	"testing"
 )
 
@@ -38,5 +39,25 @@ func TestWallpaperSpan(t *testing.T) {
 	_, _, b, _ := im.At(10, 12).RGBA()
 	if r < 60000 || b < 60000 {
 		t.Fatal("photos on wrong screens")
+	}
+}
+
+// An 8K screen beside a 4K one is more than one picture can span. Both show the same photo then.
+func TestWallpaperOfALargeDesktop(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("every screen has its own picture there")
+	}
+	screens := []Display{{Bounds: image.Rect(0, 0, 7680, 4320)}, {Bounds: image.Rect(7680, 0, 11520, 4320)}}
+	if got := WallpaperLayout(screens, true); len(got) != 1 {
+		t.Fatalf("%d photos", len(got))
+	}
+}
+
+func TestCanvasOf(t *testing.T) {
+	if _, ok := canvasOf([]Display{{Bounds: image.Rect(0, 0, 3840, 2160)}, {Bounds: image.Rect(3840, 0, 7680, 2160)}}); !ok {
+		t.Fatal("two 4K screens fit")
+	}
+	if _, ok := canvasOf([]Display{{Bounds: image.Rect(0, 0, 7680, 4320)}, {Bounds: image.Rect(7680, 0, 11520, 4320)}}); ok {
+		t.Fatal("8K beside 4K does not")
 	}
 }

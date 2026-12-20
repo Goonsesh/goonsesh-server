@@ -425,7 +425,8 @@ func (qb *sceneFilterHandler) isMissingCriterionHandler(isMissing *string) crite
 				sceneRepository.galleries.leftJoin(f, "galleries_join", "scenes.id")
 				f.addWhere("galleries_join.scene_id IS NULL")
 			case "studio":
-				f.addWhere("scenes.studio_id IS NULL")
+				f.addWhere(`scenes.studio_id IS NULL AND scenes.id NOT IN (
+                    SELECT scene_id FROM scene_custom_fields WHERE field GLOB 'goonsesh_studio_[0-9]*')`)
 			case "movie", "group":
 				sceneRepository.groups.leftJoin(f, "groups_join", "scenes.id")
 				f.addWhere("groups_join.scene_id IS NULL")

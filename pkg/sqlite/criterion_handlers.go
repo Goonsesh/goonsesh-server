@@ -852,6 +852,10 @@ func (m *hierarchicalMultiCriterionHandlerBuilder) handler(c *models.Hierarchica
 				}
 
 				f.addWhere(fmt.Sprintf("%s.%s NOT IN (SELECT column2 FROM (%s)) OR %[1]s.%[2]s IS NULL", m.primaryTable, m.foreignFK, valuesClause))
+				if m.primaryTable == sceneTable && m.foreignFK == studioIDColumn {
+					f.addWhere(fmt.Sprintf(`scenes.id NOT IN (SELECT scene_id FROM scene_custom_fields
+                        WHERE field IN (SELECT 'goonsesh_studio_' || column2 FROM (%s)))`, valuesClause))
+				}
 			}
 		}
 	}

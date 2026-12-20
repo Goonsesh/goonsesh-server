@@ -1,12 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -615,123 +616,42 @@ func goonseshPHash(fingerprints models.Fingerprints) string {
 	return ""
 }
 
-// goonseshStudioNames is the filter's list of studios, most videos (or albums) first. A network
-// counts what its series have, so it is listed even when no video names it directly: it is placed
-// among the studios without series by that count, and the pages stay the same from one to the next.
+// goonseshStudioNames is the filter's list of studios, most videos (or albums) first, those without
+// any left out. A network counts what its series have, so it is listed even when no video names it
+// directly.
 func goonseshStudioNames(ctx context.Context, repo models.Repository, q *string, page, limit int, ofAlbums bool) ([]goonseshNamed, bool, error) {
-	count := func(id int) int {
-		if ofAlbums {
-			return goonseshAlbumCount(ctx, repo, "studio", id)
-		}
-		return goonseshSceneCount(ctx, repo, goonseshNameCriterion("studio", id))
+	store, ok := repo.Studio.(interface {
+		GoonseshStudioCounts(context.Context, bool) (map[int]int, error)
+	})
+	if !ok {
+		return nil, false, errors.New("the library cannot count its studios")
 	}
-	named := func(st *models.Studio, n int) goonseshNamed {
-		item := goonseshNamed{ID: st.ID, Name: st.Name}
+	counts, err := store.GoonseshStudioCounts(ctx, ofAlbums)
+	if err != nil {
+		return nil, false, err
+	}
+	all := -1
+	studios, _, err := repo.Studio.Query(ctx, nil, &models.FindFilterType{PerPage: &all, Q: q})
+	if err != nil {
+		return nil, false, err
+	}
+	studios = slices.DeleteFunc(studios, func(st *models.Studio) bool { return st == nil || counts[st.ID] == 0 })
+	slices.SortFunc(studios, func(a, b *models.Studio) int {
+		return cmp.Or(cmp.Compare(counts[b.ID], counts[a.ID]), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+	start := min((page-1)*limit, len(studios))
+	end := min(start+limit, len(studios))
+	more := end < len(studios)
+	studios = studios[start:end]
+	out := make([]goonseshNamed, 0, len(studios))
+	for _, st := range studios {
+		item, n := goonseshNamed{ID: st.ID, Name: st.Name}, counts[st.ID]
 		if ofAlbums {
 			item.Albums = &n
 		} else {
 			item.Scenes = &n
 		}
-		return item
+		out = append(out, item)
 	}
-	sortBy, desc := "scenes_count", models.SortDirectionEnumDesc
-	if ofAlbums {
-		sortBy = "galleries_count"
-	}
-	all, zero := -1, 0
-	withSeries := &models.StudioFilterType{ChildCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierGreaterThan}}
-	plainOnes := func() *models.StudioFilterType {
-		return &models.StudioFilterType{ChildCount: &models.IntCriterionInput{Value: 0, Modifier: models.CriterionModifierEquals}}
-	}
-
-	type network struct {
-		item  goonseshNamed
-		n, at int
-	}
-	parents, _, err := repo.Studio.Query(ctx, withSeries, &models.FindFilterType{PerPage: &all, Q: q})
-	if err != nil {
-		return nil, false, err
-	}
-	networks := []network{}
-	for _, st := range parents {
-		if n := count(st.ID); n > 0 {
-			networks = append(networks, network{item: named(st, n), n: n})
-		}
-	}
-	sort.SliceStable(networks, func(a, b int) bool {
-		if networks[a].n != networks[b].n {
-			return networks[a].n > networks[b].n
-		}
-		return strings.ToLower(networks[a].item.Name) < strings.ToLower(networks[b].item.Name)
-	})
-	for i := range networks {
-		// Its place: after the studios without series that have more, and the networks before it.
-		filter := plainOnes()
-		more := &models.IntCriterionInput{Value: networks[i].n, Modifier: models.CriterionModifierGreaterThan}
-		if ofAlbums {
-			filter.GalleryCount = more
-		} else {
-			filter.SceneCount = more
-		}
-		_, above, err := repo.Studio.Query(ctx, filter, &models.FindFilterType{PerPage: &zero, Q: q})
-		if err != nil {
-			return nil, false, err
-		}
-		networks[i].at = above + i
-	}
-
-	start, end := (page-1)*limit, page*limit
-	before := 0
-	here := []network{}
-	for _, top := range networks {
-		switch {
-		case top.at < start:
-			before++
-		case top.at < end:
-			here = append(here, top)
-		}
-	}
-	// The studios without series this page has room for.
-	offset, need := start-before, limit-len(here)
-	plain := []*models.Studio{}
-	for p := offset/limit + 1; len(plain) < offset%limit+need; p++ {
-		at := p
-		batch, _, err := repo.Studio.Query(ctx, plainOnes(), &models.FindFilterType{Page: &at, PerPage: &limit, Sort: &sortBy, Direction: &desc, Q: q})
-		if err != nil {
-			return nil, false, err
-		}
-		plain = append(plain, batch...)
-		if len(batch) < limit {
-			break
-		}
-	}
-	if skip := offset % limit; skip < len(plain) {
-		plain = plain[skip:]
-	} else {
-		plain = nil
-	}
-
-	out := []goonseshNamed{}
-	ended := false
-	for i := start; i < end; i++ {
-		if len(here) > 0 && (here[0].at <= i || ended || len(plain) == 0) {
-			out = append(out, here[0].item)
-			here = here[1:]
-			continue
-		}
-		if ended || len(plain) == 0 {
-			break
-		}
-		st := plain[0]
-		plain = plain[1:]
-		n := count(st.ID)
-		if n == 0 {
-			// Most first: from here on nothing has any.
-			ended = true
-			i--
-			continue
-		}
-		out = append(out, named(st, n))
-	}
-	return out, len(out) == limit && !ended, nil
+	return out, more, nil
 }

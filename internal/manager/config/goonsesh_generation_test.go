@@ -11,8 +11,8 @@ func TestGoonseshGenerationChoices(t *testing.T) {
 	cfg.SetInterface(DefaultScanSettings+".scanGenerateThumbnails", false)
 	cfg.SetInterface(DefaultGenerateSettings+".sprites", false)
 	scan, generate = cfg.GoonseshScanOptions()
-	if scan.ScanGenerateThumbnails || generate.ScanGenerateThumbnails || scan.ScanGenerateSprites || generate.ScanGenerateSprites {
-		t.Fatal("a later task would undo a saved choice")
+	if scan.ScanGenerateThumbnails || !generate.ScanGenerateThumbnails || scan.ScanGenerateSprites || generate.ScanGenerateSprites {
+		t.Fatalf("scan=%+v generate=%+v", scan, generate)
 	}
 	cfg.SetUIConfiguration(map[string]any{"taskDefaults": map[string]any{
 		"scan":     map[string]any{"scanGenerateThumbnails": true, "scanGenerateCovers": false},
@@ -33,12 +33,16 @@ func TestGoonseshStashTaskFormats(t *testing.T) {
 	cfg := InitializeEmpty()
 	cfg.SetInterface(DefaultScanSettings, ScanMetadataOptions{ScanGenerateCovers: true})
 	scan, gen := cfg.GoonseshScanOptions()
-	if scan.ScanGenerateThumbnails || gen.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
+	if scan.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
 		t.Fatal("typed defaults ignored")
+	}
+	// One switch moved on Stash's Tasks page saves the rest as off. The previews are still made.
+	if !gen.ScanGeneratePreviews || !gen.ScanGenerateSprites || !gen.ScanGeneratePhashes || !gen.ScanGenerateThumbnails {
+		t.Fatalf("a scan's unmoved switches turned generating off: %+v", gen)
 	}
 	cfg.SetInterface(DefaultScanSettings, map[string]any{"scangeneratethumbnails": false})
 	scan, gen = cfg.GoonseshScanOptions()
-	if scan.ScanGenerateThumbnails || gen.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
+	if scan.ScanGenerateThumbnails || !gen.ScanGenerateThumbnails || !scan.ScanGenerateCovers {
 		t.Fatal("saved task ignored")
 	}
 }

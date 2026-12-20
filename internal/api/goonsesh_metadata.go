@@ -917,16 +917,30 @@ func goonseshSceneMatchApply(repo models.Repository) http.HandlerFunc {
 		// The native metadata merge fills an empty studio. Add an extra
 		// credit explicitly when a studio was already set.
 		if picked := match.scene.Studio; scene.StudioID != nil && picked != nil && strings.TrimSpace(picked.Name) != "" {
-			err := txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
-				partial := models.NewScenePartial()
-				id, _ := strconv.Atoi(goonseshText(picked.StoredID))
-				change := goonseshCreditChange{Action: "add", Type: "studio", ID: id, Name: picked.Name}
-				if err := changeSceneStudio(ctx, repo, scene.ID, change, &partial); err != nil {
+			add := func(whole bool) error {
+				return txn.WithTxn(ctx, repo.TxnManager, func(ctx context.Context) error {
+					change := goonseshCreditChange{Action: "add", Type: "studio", Name: picked.Name}
+					if whole {
+						id, err := identify.GoonseshStudio(ctx, match.endpoint, repo.Studio, picked)
+						if err != nil {
+							return err
+						}
+						change.ID = id
+					}
+					partial := models.NewScenePartial()
+					if err := changeSceneStudio(ctx, repo, scene.ID, change, &partial); err != nil {
+						return err
+					}
+					_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
 					return err
-				}
-				_, err := repo.Scene.UpdatePartial(ctx, scene.ID, partial)
-				return err
-			})
+				})
+			}
+			err := add(true)
+			if err != nil {
+				// Its picture could not be fetched, say: the name alone then.
+				logger.Warnf("[goonsesh] studio %q of scene %d: %v", picked.Name, scene.ID, err)
+				err = add(false)
+			}
 			if err != nil {
 				writeGoonseshJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't add the studio."})
 				return

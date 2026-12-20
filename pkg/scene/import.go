@@ -79,6 +79,9 @@ func (i *Importer) PreImport(ctx context.Context) error {
 	}
 
 	i.customFields = i.Input.CustomFields
+	if err := i.populateGoonseshStudios(ctx); err != nil {
+		return err
+	}
 
 	i.populateViewHistory()
 	i.populateOHistory()

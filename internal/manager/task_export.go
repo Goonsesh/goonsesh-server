@@ -537,6 +537,10 @@ func (t *ExportTask) exportScene(ctx context.Context, wg *sync.WaitGroup, jobCha
 			logger.Errorf("[scenes] <%s> error getting scene studio name: %v", sceneHash, err)
 			continue
 		}
+		if err := scene.GoonseshExportStudios(ctx, studioReader, newSceneJSON.CustomFields); err != nil {
+			logger.Errorf("[scenes] <%s> error getting scene studio names: %v", sceneHash, err)
+			continue
+		}
 
 		galleries, err := galleryReader.FindBySceneID(ctx, s.ID)
 		if err != nil {

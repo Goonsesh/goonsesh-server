@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -48,4 +49,28 @@ func TestGoonseshGlobalShuffle(t *testing.T) {
 		}
 	}
 	t.Fatal("last album never selected first")
+}
+
+// A photo added or taken back while the member scrolls leaves the others in their order.
+func TestShuffleKeepsItsOrder(t *testing.T) {
+	ids := make([]int, 200)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	before := slices.Clone(ids)
+	shuffleIDs(before, 7)
+	if slices.Equal(before, ids) {
+		t.Fatal("not shuffled")
+	}
+	gone := before[20]
+	fewer := slices.DeleteFunc(slices.Clone(ids), func(id int) bool { return id == gone })
+	shuffleIDs(fewer, 7)
+	if !slices.Equal(fewer, slices.DeleteFunc(slices.Clone(before), func(id int) bool { return id == gone })) {
+		t.Fatal("one photo less changed the order of the others")
+	}
+	other := slices.Clone(ids)
+	shuffleIDs(other, 8)
+	if slices.Equal(other, before) {
+		t.Fatal("another seed, the same order")
+	}
 }

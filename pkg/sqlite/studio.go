@@ -318,10 +318,24 @@ func (qb *StudioStore) Update(ctx context.Context, updatedObject *models.UpdateS
 	return nil
 }
 
+// nextStudioCredit is a video's first additional studio (internal/api/goonsesh_studios.go).
+const nextStudioCredit = `SELECT CAST(SUBSTR(field, 17) AS INTEGER) AS credit FROM scene_custom_fields
+WHERE scene_id = scenes.id AND field GLOB 'goonsesh_studio_[0-9]*'
+AND CAST(SUBSTR(field, 17) AS INTEGER) IN (SELECT id FROM studios) ORDER BY credit LIMIT 1`
+
 func (qb *StudioStore) Destroy(ctx context.Context, id int) error {
 	// Extra credits have no native studio foreign key. Never let a reused ID inherit them.
 	if _, err := exec(ctx, dialect.Delete(scenesCustomFieldsTable).Where(
 		scenesCustomFieldsTable.Col("field").Eq(fmt.Sprintf("goonsesh_studio_%d", id)))); err != nil {
+		return err
+	}
+	// A video's next studio takes the place of the deleted one.
+	if _, err := dbWrapper.Exec(ctx, `UPDATE scenes SET studio_id = (`+nextStudioCredit+`)
+WHERE studio_id = ? AND EXISTS (`+nextStudioCredit+`)`, id); err != nil {
+		return err
+	}
+	if _, err := dbWrapper.Exec(ctx, `DELETE FROM scene_custom_fields WHERE field GLOB 'goonsesh_studio_[0-9]*'
+AND field = (SELECT 'goonsesh_studio_' || studio_id FROM scenes WHERE id = scene_id)`); err != nil {
 		return err
 	}
 	// must handle image checksums manually
